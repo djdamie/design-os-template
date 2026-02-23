@@ -2,6 +2,7 @@
 TF Project Builder Backend
 
 FastAPI server with CopilotKit AG-UI integration for the brief analyzer agent.
+Supports PostgreSQL-backed conversation persistence via LangGraph checkpointer.
 """
 
 import os
@@ -21,13 +22,13 @@ import uvicorn
 from copilotkit import LangGraphAGUIAgent
 from ag_ui_langgraph import add_langgraph_fastapi_endpoint
 
-from agents import brief_analyzer_graph
+from agents import create_brief_analyzer_graph
 
 # Initialize FastAPI app
 app = FastAPI(
     title="TF Project Builder API",
     description="Backend API for Brief Extraction with CopilotKit",
-    version="0.1.0",
+    version="0.2.0",
 )
 
 # Add CORS middleware
@@ -44,6 +45,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# Checkpointer setup: PostgreSQL for persistence, MemorySaver as fallback
+# ---------------------------------------------------------------------------
+DATABASE_URL = os.getenv("DATABASE_URL")
+checkpointer = None
+
+if DATABASE_URL:
+    try:
+        from psycopg_pool import ConnectionPool
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        pool = ConnectionPool(conninfo=DATABASE_URL, min_size=2, max_size=10)
+        checkpointer = PostgresSaver(pool)
+        checkpointer.setup()  # Creates checkpoint tables if they don't exist
+        print(f"✓ PostgreSQL checkpointer connected — conversations will persist")
+    except ImportError:
+        print("WARNING: langgraph-checkpoint-postgres or psycopg not installed.")
+        print("         Install with: pip install langgraph-checkpoint-postgres psycopg[binary] psycopg-pool")
+        print("         Falling back to in-memory checkpointer.")
+    except Exception as e:
+        print(f"WARNING: Failed to connect PostgreSQL checkpointer: {e}")
+        print("         Falling back to in-memory checkpointer.")
+else:
+    print("INFO: DATABASE_URL not set. Using in-memory checkpointer (conversations won't persist).")
+
+
+# ---------------------------------------------------------------------------
+# Build the LangGraph agent with the checkpointer
+# ---------------------------------------------------------------------------
+brief_analyzer_graph = create_brief_analyzer_graph(checkpointer=checkpointer)
 
 # Create the agent using LangGraphAGUIAgent
 agent = LangGraphAGUIAgent(
@@ -63,6 +96,7 @@ async def health_check():
     return {
         "status": "healthy",
         "model": os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
+        "persistence": "postgres" if DATABASE_URL and checkpointer else "memory",
     }
 
 

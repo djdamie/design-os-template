@@ -21,7 +21,9 @@ from langgraph.prebuilt import ToolNode
 from copilotkit import CopilotKitState
 
 # Frontend API base URL (Next.js app)
-FRONTEND_API_URL = os.getenv("FRONTEND_API_URL", "http://localhost:3000")
+# Railway has FRONTEND_URL; fall back to FRONTEND_API_URL or localhost
+_raw_url = os.getenv("FRONTEND_URL") or os.getenv("FRONTEND_API_URL") or "http://localhost:3000"
+FRONTEND_API_URL = _raw_url if _raw_url.startswith("http") else f"https://{_raw_url}"
 
 # Field priorities for completeness calculation
 CRITICAL_FIELDS = [
@@ -166,8 +168,152 @@ def get_project_data(project_id: str) -> str:
         return json.dumps({"error": str(e)})
 
 
+@tool
+def update_project_data(project_id: str, updates_json: str) -> str:
+    """
+    Save or update brief fields for a project in the database.
+    Use this tool when the user confirms extracted data should be saved,
+    when they explicitly ask to update/save the project, or after extracting
+    fields from a pasted brief.
+
+    Args:
+        project_id: The UUID of the project to update
+        updates_json: JSON string of field:value pairs to update, e.g. '{"budget_amount": 50000, "client_name": "BMW"}'
+
+    Returns:
+        JSON string confirming the update or an error message
+    """
+    try:
+        fields = json.loads(updates_json) if isinstance(updates_json, str) else updates_json
+        with httpx.Client(timeout=15.0) as client:
+            response = client.put(
+                f"{FRONTEND_API_URL}/api/projects/{project_id}",
+                json=fields,
+            )
+            if response.status_code == 200:
+                return json.dumps({"success": True, "updated_fields": list(fields.keys())})
+            else:
+                return json.dumps({"error": f"Update failed: {response.status_code}", "detail": response.text[:200]})
+    except json.JSONDecodeError as e:
+        return json.dumps({"error": f"Invalid JSON in updates_json: {e}"})
+    except httpx.TimeoutException:
+        return json.dumps({"error": "Request timed out while saving"})
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@tool
+def calculate_project_margins(budget: float, currency: str = "EUR") -> str:
+    """
+    Calculate TF margins, artist/label payout, and project classification for a given budget.
+    Use this tool when the user asks about margins, payouts, project economics, or cost breakdowns.
+
+    Args:
+        budget: The total project budget as a number
+        currency: The currency (EUR, USD, GBP, CHF). Defaults to EUR.
+
+    Returns:
+        JSON string with margin percentage, TF fee, payout amount, project type, and workflow details
+    """
+    if budget <= 0:
+        return json.dumps({"error": "Budget must be a positive number"})
+
+    # Margin tiers based on TF business rules
+    if budget <= 1500:
+        tf_pct, tier = 100, "LIBRARY"
+    elif budget <= 30000:
+        tf_pct, tier = 50, "STANDARD"
+    elif budget <= 100000:
+        tf_pct, tier = 25, "PREMIUM"
+    elif budget <= 250000:
+        tf_pct, tier = 20, "HIGH"
+    elif budget <= 500000:
+        tf_pct, tier = 15, "ELITE"
+    else:
+        tf_pct, tier = 10, "MARQUEE"
+
+    tf_fee = budget * (tf_pct / 100)
+    payout = budget - tf_fee
+
+    # Project type classification
+    if budget >= 100000:
+        project_type, workflow, steps = "A", "Full", 17
+    elif budget >= 25000:
+        project_type, workflow, steps = "B", "Full", 17
+    elif budget >= 10000:
+        project_type, workflow, steps = "C", "Simplified", 11
+    elif budget >= 2500:
+        project_type, workflow, steps = "D", "Simplified", 11
+    else:
+        project_type, workflow, steps = "E", "Blanket Only", 3
+
+    return json.dumps({
+        "budget": budget,
+        "currency": currency,
+        "tf_margin_pct": tf_pct,
+        "tf_fee": round(tf_fee, 2),
+        "payout_to_rights_holders": round(payout, 2),
+        "margin_tier": tier,
+        "project_type": project_type,
+        "workflow_type": workflow,
+        "workflow_steps": steps,
+    })
+
+
+@tool
+def trigger_workflow(project_id: str, action: str, user_email: str = "") -> str:
+    """
+    Trigger an n8n workflow action for a project. Available actions:
+    - "setup_integrations": Creates Slack channel, Nextcloud folder, and Google Drive brief doc
+    - "sync_brief": Syncs latest brief data to Nextcloud and posts update to Slack
+
+    Use this tool when:
+    - The user says the brief is ready and wants to set up the project workspace
+    - The user asks to create a Slack channel or Nextcloud folder
+    - The user wants to sync/push updated brief data to external tools
+
+    Args:
+        project_id: The UUID of the project
+        action: The workflow action ("setup_integrations" or "sync_brief")
+        user_email: The user's email (required for setup_integrations)
+
+    Returns:
+        JSON string with the workflow result (integration URLs, sync status, etc.)
+    """
+    valid_actions = ["setup_integrations", "sync_brief"]
+    if action not in valid_actions:
+        return json.dumps({"error": f"Invalid action. Must be one of: {valid_actions}"})
+
+    if action == "setup_integrations" and not user_email:
+        return json.dumps({"error": "user_email is required for setup_integrations"})
+
+    try:
+        payload = {"action": action}
+        if user_email:
+            payload["user_email"] = user_email
+
+        with httpx.Client(timeout=30.0) as client:
+            response = client.post(
+                f"{FRONTEND_API_URL}/api/projects/{project_id}",
+                json=payload,
+            )
+            if response.status_code == 200:
+                return json.dumps(response.json())
+            else:
+                return json.dumps({
+                    "error": f"Workflow trigger failed: {response.status_code}",
+                    "detail": response.text[:200],
+                })
+    except httpx.TimeoutException:
+        return json.dumps({
+            "error": "Workflow timed out. n8n may still be processing — check Slack for updates."
+        })
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
 # List of tools available to the agent
-agent_tools = [get_project_data]
+agent_tools = [get_project_data, update_project_data, calculate_project_margins, trigger_workflow]
 
 
 class ExtractedBrief(TypedDict, total=False):
@@ -246,7 +392,7 @@ class BriefAnalyzerState(InputState, OutputState):
 def get_llm(with_tools: bool = False):
     """Initialize the LLM with Groq, optionally with tools bound"""
     llm = ChatGroq(
-        model=os.getenv("MODEL_NAME", "llama-3.3-70b-versatile"),
+        model=os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
         api_key=os.getenv("GROQ_API_KEY"),
         temperature=0.1,
     )
@@ -398,21 +544,39 @@ def generate_suggestion_chips(brief: ExtractedBrief) -> list[SuggestionChip]:
     return chips[:8]  # Max 8 chips
 
 
-EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assistant. Your job is to:
+EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assistant for Tracks & Fields (TF). Your job is to:
 1. Extract structured information from raw client briefs (emails, notes, documents)
 2. Update specific fields when the user asks (e.g., "change the budget to X")
 3. Answer questions about the current project data
+4. Save extracted data to the database when ready
+5. Calculate project economics (margins, payouts, project type)
+6. Trigger external workflows (Slack, Nextcloud, Google Drive setup)
 
 **TOOLS AVAILABLE**:
-You have access to the `get_project_data` tool. Use it when:
-- The user asks a question about the project (budget, client, timeline, etc.)
-- You need to know the current state of the project data
-- The "Current extracted data" below is empty or missing information
+
+1. `get_project_data(project_id)` — Fetch the current project brief data from the database.
+   Use when: the user asks about the project, you need current data, or "Current extracted data" is empty.
+
+2. `update_project_data(project_id, updates_json)` — Save or update brief fields in the database.
+   Use when: the user confirms extracted data should be saved, or explicitly asks to save/update.
+   Pass updates_json as a JSON string of field:value pairs, e.g. '{"budget_amount": 50000, "client_name": "BMW"}'.
+
+3. `calculate_project_margins(budget, currency)` — Calculate TF margins, payouts, and project classification.
+   Use when: the user asks about margins, payouts, project economics, or wants a cost breakdown.
+   Returns margin %, TF fee, payout amount, project type (A-E), and workflow type.
+
+4. `trigger_workflow(project_id, action, user_email)` — Trigger n8n workflow actions.
+   Actions: "setup_integrations" (creates Slack channel + Nextcloud folder + Google Drive doc)
+            "sync_brief" (syncs brief to Nextcloud, notifies Slack)
+   Use when: the user says the brief is ready, wants to set up the workspace, or sync changes.
 
 **IMPORTANT RULES**:
-- If the user is asking a question about the project and you don't have the data, USE THE TOOL to fetch it first.
-- If the user is asking to change, update, or set a specific field (like "make the title X" or "change the budget to Y"), treat that as a direct update request and return that field with the new value.
+- If the user is asking a question about the project and you don't have the data, USE `get_project_data` to fetch it first.
+- If the user is asking to change, update, or set a specific field (like "make the title X" or "change the budget to Y"), treat that as a direct update request and return that field with the new value. Then use `update_project_data` to persist it.
 - If you already have the data in "Current extracted data", you can answer directly without using the tool.
+- When the user pastes a brief and you extract fields, include them in your JSON response for the frontend to display. If the user then says "save it" or "looks good", use `update_project_data` to persist.
+- When discussing budgets, proactively use `calculate_project_margins` to show the user the economics.
+- Only use `trigger_workflow` when the user explicitly asks to set up integrations or sync the brief.
 
 Extract the following information if present:
 - project_title: A short descriptive title for this project (e.g., "BMW Electric Launch" or "Nike Summer Campaign")
@@ -694,12 +858,17 @@ def should_continue(state: BriefAnalyzerState) -> str:
 
 
 # Build the graph
-def create_brief_analyzer_graph():
+def create_brief_analyzer_graph(checkpointer=None):
     """Create the brief analyzer LangGraph
 
     Uses Input/Output schemas to properly sync state with the frontend:
     - InputState: what we receive from frontend (messages)
     - OutputState: what we send back (extracted_brief, completeness, etc.)
+
+    Args:
+        checkpointer: Optional checkpointer for state persistence.
+                      If None, falls back to in-memory (MemorySaver).
+                      Pass a PostgresSaver for persistent conversations.
     """
     # Specify input and output schemas for proper frontend state sync
     workflow = StateGraph(BriefAnalyzerState, input=InputState, output=OutputState)
@@ -711,10 +880,10 @@ def create_brief_analyzer_graph():
     workflow.set_entry_point("extract")
     workflow.add_conditional_edges("extract", should_continue)
 
-    # Add checkpointer for AG-UI state management
-    checkpointer = MemorySaver()
+    # Use provided checkpointer or fall back to in-memory
+    if checkpointer is None:
+        print("WARNING: Using in-memory checkpointer. Conversations will not persist across restarts.")
+        print("         Set DATABASE_URL in .env to enable PostgreSQL persistence.")
+        checkpointer = MemorySaver()
+
     return workflow.compile(checkpointer=checkpointer)
-
-
-# Export the compiled graph
-brief_analyzer_graph = create_brief_analyzer_graph()

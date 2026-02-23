@@ -55,12 +55,17 @@ checkpointer = None
 
 if DATABASE_URL:
     try:
+        import psycopg
         from psycopg_pool import ConnectionPool
         from langgraph.checkpoint.postgres import PostgresSaver
 
+        # Run setup() with a direct autocommit connection because
+        # CREATE INDEX CONCURRENTLY cannot run inside a transaction block
+        with psycopg.connect(DATABASE_URL, autocommit=True) as setup_conn:
+            PostgresSaver(setup_conn).setup()
+
         pool = ConnectionPool(conninfo=DATABASE_URL, min_size=2, max_size=10)
         checkpointer = PostgresSaver(pool)
-        checkpointer.setup()  # Creates checkpoint tables if they don't exist
         print(f"✓ PostgreSQL checkpointer connected — conversations will persist")
     except ImportError:
         print("WARNING: langgraph-checkpoint-postgres or psycopg not installed.")

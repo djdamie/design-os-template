@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useCopilotChat, useCoAgent } from '@copilotkit/react-core'
 import { Role, TextMessage } from '@copilotkit/runtime-client-gql'
-import { useRouter } from 'next/navigation'
 import { BriefWorkspace } from '@/components/brief-workspace'
 import type { ChatMessage, SuggestionChip } from '@/components/brief-extraction/types'
 import type { TabId, ProjectType } from '@/components/project-canvas/types'
@@ -50,12 +49,13 @@ const EMPTY_AGENT_STATE: BriefAnalyzerState = {
 }
 
 export default function NewProjectPage() {
-  const router = useRouter()
   const [typeOverride, setTypeOverride] = useState<ProjectType | null>(null)
   // Local state for user field edits (overrides agent state)
   const [localFieldOverrides, setLocalFieldOverrides] = useState<Record<string, unknown>>({})
   // Track saved project ID (null = new project, string = saved)
   const [savedProjectId, setSavedProjectId] = useState<string | null>(null)
+  // Show success banner after first save (stays on page to preserve chat)
+  const [isSaved, setIsSaved] = useState(false)
   // Track the last saved brief state to detect agent-initiated changes
   const lastSavedBriefRef = useRef<FlatExtractedBrief | null>(null)
 
@@ -359,19 +359,15 @@ export default function NewProjectPage() {
         setLocalFieldOverrides({})
       }
 
-      // Show success feedback
-      alert(`Project saved successfully! ID: ${projectId}`)
-
-      // Move to the persisted project route so navigation/chat uses project-scoped context.
-      if (projectId) {
-        router.push(`/projects/${projectId}`)
-      }
+      // Stay on the page to preserve chat history and agent state.
+      // Navigating would change the CopilotKit threadId and reset the conversation.
+      setIsSaved(true)
 
     } catch (error) {
       console.error('Error saving project:', error)
       alert('Failed to save project. Check the console for details.')
     }
-  }, [extractedBrief, localFieldOverrides, state, setState, savedProjectId, router])
+  }, [extractedBrief, localFieldOverrides, state, setState, savedProjectId])
 
   const handleCreateSlack = useCallback(() => {
     console.log('Create Slack channel')
@@ -392,6 +388,18 @@ export default function NewProjectPage() {
   }, [])
 
   return (
+    <>
+      {isSaved && savedProjectId && (
+        <div className="mx-4 mt-2 flex items-center justify-between rounded-lg border border-green-600/30 bg-green-950/40 px-4 py-2 text-sm text-green-300">
+          <span>Project saved successfully. You can keep chatting to refine the brief.</span>
+          <a
+            href={`/projects/${savedProjectId}/canvas`}
+            className="ml-4 shrink-0 rounded bg-green-700 px-3 py-1 text-xs font-medium text-white hover:bg-green-600"
+          >
+            Open Canvas
+          </a>
+        </div>
+      )}
     <BriefWorkspace
       // Canvas props
       project={project}
@@ -426,5 +434,6 @@ export default function NewProjectPage() {
       onChipClick={handleChipClick}
       onCopyMessage={handleCopyMessage}
     />
+    </>
   )
 }

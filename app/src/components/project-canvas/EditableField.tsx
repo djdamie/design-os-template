@@ -34,7 +34,10 @@ function formatValue(value: unknown): string {
 
 export function EditableField({ field, teamMembers = [], onUpdate }: EditableFieldProps) {
   const [isEditing, setIsEditing] = useState(false)
-  const [editValue, setEditValue] = useState<unknown>(field.value)
+  // For date fields, strip time/timezone to get YYYY-MM-DD for <input type="date">
+  const normalizeDate = (val: unknown) =>
+    field.type === 'date' && typeof val === 'string' ? val.replace(/T.*$/, '') : val
+  const [editValue, setEditValue] = useState<unknown>(normalizeDate(field.value))
   const [showDropdown, setShowDropdown] = useState(false)
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
@@ -64,7 +67,7 @@ export function EditableField({ field, teamMembers = [], onUpdate }: EditableFie
   }
 
   const handleCancel = () => {
-    setEditValue(field.value)
+    setEditValue(normalizeDate(field.value))
     setIsEditing(false)
   }
 
@@ -391,12 +394,14 @@ export function EditableField({ field, teamMembers = [], onUpdate }: EditableFie
 
     if (field.type === 'date' && field.value) {
       const rawValue = String(field.value)
-      const isoDateOnlyMatch = rawValue.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-      const date = isoDateOnlyMatch
+      // Extract YYYY-MM-DD from any ISO string to avoid timezone shift
+      // e.g., "2026-06-15T00:00:00+00:00" → "2026-06-15" → local Date(2026, 5, 15)
+      const dateMatch = rawValue.match(/^(\d{4})-(\d{2})-(\d{2})/)
+      const date = dateMatch
         ? new Date(
-            Number(isoDateOnlyMatch[1]),
-            Number(isoDateOnlyMatch[2]) - 1,
-            Number(isoDateOnlyMatch[3])
+            Number(dateMatch[1]),
+            Number(dateMatch[2]) - 1,
+            Number(dateMatch[3])
           )
         : new Date(rawValue)
       return (

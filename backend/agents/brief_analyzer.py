@@ -570,13 +570,17 @@ EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assi
             "sync_brief" (syncs brief to Nextcloud, notifies Slack)
    Use when: the user says the brief is ready, wants to set up the workspace, or sync changes.
 
+**CURRENT PROJECT ID**: {project_id}
+
 **IMPORTANT RULES**:
+- The current project ID is provided above. Use it directly when calling tools — NEVER ask the user for the project ID.
 - If the user is asking a question about the project and you don't have the data, USE `get_project_data` to fetch it first.
 - If the user is asking to change, update, or set a specific field (like "make the title X" or "change the budget to Y"), treat that as a direct update request and return that field with the new value. Then use `update_project_data` to persist it.
 - If you already have the data in "Current extracted data", you can answer directly without using the tool.
 - When the user pastes a brief and you extract fields, include them in your JSON response for the frontend to display. If the user then says "save it" or "looks good", use `update_project_data` to persist.
 - When discussing budgets, proactively use `calculate_project_margins` to show the user the economics.
 - Only use `trigger_workflow` when the user explicitly asks to set up integrations or sync the brief.
+- For all date fields, use plain date format YYYY-MM-DD (e.g., "2026-06-15"), NOT ISO datetime with timezone.
 
 Extract the following information if present:
 - project_title: A short descriptive title for this project (e.g., "BMW Electric Launch" or "Nike Summer Campaign")
@@ -706,7 +710,8 @@ async def extract_node(state: BriefAnalyzerState) -> dict:
     # Create extraction prompt
     prompt = EXTRACTION_PROMPT.format(
         current_brief=current_brief,
-        user_message=user_message
+        user_message=user_message,
+        project_id=project_id or "Not saved yet",
     )
 
     response = await llm.ainvoke([

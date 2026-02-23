@@ -428,9 +428,9 @@ export default function BriefWorkspacePage({
     if (!effectiveBrief) return []
 
     return [
-      { id: 'return-1', label: 'Summarize the current brief', field: '', priority: 'helpful' },
-      { id: 'return-2', label: 'What information is missing?', field: '', priority: 'important' },
-      { id: 'return-3', label: 'Show margin calculation', field: '', priority: 'helpful' },
+      { id: 'return-1', label: 'Summarize the current brief', field: '', priority: 'helpful' as const },
+      { id: 'return-2', label: 'What information is missing?', field: '', priority: 'important' as const },
+      { id: 'return-3', label: 'Show margin calculation', field: '', priority: 'helpful' as const },
     ]
   }, [messages, effectiveBrief, state?.suggestion_chips])
 

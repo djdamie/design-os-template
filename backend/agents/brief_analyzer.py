@@ -371,7 +371,7 @@ class SuggestionChip(TypedDict):
 
 class InputState(CopilotKitState):
     """Input state - what we receive from the frontend"""
-    pass  # CopilotKitState includes messages
+    current_project_id: str | None
 
 
 class OutputState(CopilotKitState):

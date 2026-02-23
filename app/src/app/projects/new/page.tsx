@@ -393,10 +393,10 @@ export default function NewProjectPage() {
         <div className="mx-4 mt-2 flex items-center justify-between rounded-lg border border-green-600/30 bg-green-950/40 px-4 py-2 text-sm text-green-300">
           <span>Project saved successfully. You can keep chatting to refine the brief.</span>
           <a
-            href={`/projects/${savedProjectId}/canvas`}
+            href={`/projects/${savedProjectId}`}
             className="ml-4 shrink-0 rounded bg-green-700 px-3 py-1 text-xs font-medium text-white hover:bg-green-600"
           >
-            Open Canvas
+            Open Project
           </a>
         </div>
       )}

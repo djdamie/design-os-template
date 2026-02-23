@@ -408,6 +408,32 @@ export default function BriefWorkspacePage({
       }))
   }, [visibleMessages, hasCurrentProjectState, state?.messages])
 
+  // Show a welcome message when returning to an existing project with no chat history
+  const displayMessages: ChatMessage[] = useMemo(() => {
+    if (messages.length > 0) return messages
+    if (!effectiveBrief) return []
+
+    const projectName = effectiveBrief.project_title || effectiveBrief.client_name || 'this project'
+    return [{
+      id: 'welcome',
+      role: 'assistant' as const,
+      content: `I have the brief for **${projectName}** loaded. You can:\n\n- Paste new information from the client\n- Ask me to update specific fields (e.g., "change the budget to €50K")\n- Ask questions about the project\n- Ask what information is still missing`,
+      timestamp: '',
+    }]
+  }, [messages, effectiveBrief])
+
+  // Show helpful suggestion chips when returning with no chat history
+  const displayChips = useMemo(() => {
+    if (messages.length > 0) return state?.suggestion_chips || []
+    if (!effectiveBrief) return []
+
+    return [
+      { id: 'return-1', label: 'Summarize the current brief', field: '', priority: 'helpful' },
+      { id: 'return-2', label: 'What information is missing?', field: '', priority: 'important' },
+      { id: 'return-3', label: 'Show margin calculation', field: '', priority: 'helpful' },
+    ]
+  }, [messages, effectiveBrief, state?.suggestion_chips])
+
   // Project context for chat header
   const projectContext = useMemo(
     () => ({
@@ -722,8 +748,8 @@ export default function BriefWorkspacePage({
       hasUnsavedChanges={hasUnsavedChanges}
       // Chat props
       projectContext={projectContext}
-      messages={messages}
-      suggestionChips={state?.suggestion_chips || []}
+      messages={displayMessages}
+      suggestionChips={displayChips}
       isProcessing={isLoading}
       // Canvas callbacks
       onTabChange={handleTabChange}

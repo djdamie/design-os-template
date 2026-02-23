@@ -559,7 +559,7 @@ EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assi
 
 2. `update_project_data(project_id, updates_json)` — Save or update brief fields in the database.
    Use when: the user confirms extracted data should be saved, or explicitly asks to save/update.
-   Pass updates_json as a JSON string of field:value pairs, e.g. '{"budget_amount": 50000, "client_name": "BMW"}'.
+   Pass updates_json as a JSON string of field:value pairs, e.g. '{{"budget_amount": 50000, "client_name": "BMW"}}'.
 
 3. `calculate_project_margins(budget, currency)` — Calculate TF margins, payouts, and project classification.
    Use when: the user asks about margins, payouts, project economics, or wants a cost breakdown.

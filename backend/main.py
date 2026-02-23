@@ -25,54 +25,41 @@ from ag_ui_langgraph import add_langgraph_fastapi_endpoint
 
 from agents import create_brief_analyzer_graph
 
-
-# ---------------------------------------------------------------------------
-# Checkpointer setup: AsyncPostgresSaver for persistence, MemorySaver fallback
-# ---------------------------------------------------------------------------
 DATABASE_URL = os.getenv("DATABASE_URL")
-checkpointer = None
-_async_pool = None
-
-if DATABASE_URL:
-    try:
-        import psycopg
-        from psycopg_pool import AsyncConnectionPool
-        from langgraph.checkpoint.postgres import PostgresSaver
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-
-        # Sync setup for table creation (autocommit for CREATE INDEX CONCURRENTLY)
-        with psycopg.connect(DATABASE_URL, autocommit=True) as setup_conn:
-            PostgresSaver(setup_conn).setup()
-
-        # Create async pool (opened in lifespan, closed on shutdown)
-        _async_pool = AsyncConnectionPool(
-            conninfo=DATABASE_URL, min_size=2, max_size=10, open=False
-        )
-        checkpointer = AsyncPostgresSaver(_async_pool)
-        print("✓ PostgreSQL checkpointer configured (pool opens on startup)")
-    except ImportError:
-        print("WARNING: langgraph-checkpoint-postgres or psycopg not installed.")
-        print("         Install with: pip install langgraph-checkpoint-postgres psycopg[binary] psycopg-pool")
-        print("         Falling back to in-memory checkpointer.")
-    except Exception as e:
-        print(f"WARNING: Failed to configure PostgreSQL checkpointer: {e}")
-        print("         Falling back to in-memory checkpointer.")
-else:
-    print("INFO: DATABASE_URL not set. Using in-memory checkpointer (conversations won't persist).")
 
 
-# ---------------------------------------------------------------------------
-# Lifespan: open/close the async connection pool
-# ---------------------------------------------------------------------------
+def build_agent(checkpointer):
+    """Build the LangGraph agent with the given checkpointer."""
+    graph = create_brief_analyzer_graph(checkpointer=checkpointer)
+    return LangGraphAGUIAgent(
+        name="brief_analyzer",
+        description="An AI agent that extracts structured data from raw client briefs for music licensing projects.",
+        graph=graph,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if _async_pool:
-        await _async_pool.open()
-        print("✓ PostgreSQL connection pool opened — conversations will persist")
-    yield
-    if _async_pool:
-        await _async_pool.close()
-        print("PostgreSQL connection pool closed")
+    if DATABASE_URL:
+        try:
+            from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+            async with AsyncPostgresSaver.from_conn_string(DATABASE_URL) as checkpointer:
+                await checkpointer.setup()
+                agent = build_agent(checkpointer)
+                add_langgraph_fastapi_endpoint(app, agent, "/")
+                print("✓ PostgreSQL checkpointer connected — conversations will persist")
+                yield
+        except Exception as e:
+            print(f"WARNING: PostgreSQL failed ({e}), falling back to MemorySaver")
+            agent = build_agent(None)
+            add_langgraph_fastapi_endpoint(app, agent, "/")
+            yield
+    else:
+        print("INFO: DATABASE_URL not set — using in-memory checkpointer")
+        agent = build_agent(None)
+        add_langgraph_fastapi_endpoint(app, agent, "/")
+        yield
 
 
 # Initialize FastAPI app
@@ -84,7 +71,6 @@ app = FastAPI(
 )
 
 # Add CORS middleware
-# FRONTEND_URL env var should be set to your Vercel URL in production
 frontend_url = os.getenv("FRONTEND_URL", "")
 allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
 if frontend_url:
@@ -99,30 +85,13 @@ app.add_middleware(
 )
 
 
-# ---------------------------------------------------------------------------
-# Build the LangGraph agent with the checkpointer
-# ---------------------------------------------------------------------------
-brief_analyzer_graph = create_brief_analyzer_graph(checkpointer=checkpointer)
-
-# Create the agent using LangGraphAGUIAgent
-agent = LangGraphAGUIAgent(
-    name="brief_analyzer",
-    description="An AI agent that extracts structured data from raw client briefs for music licensing projects.",
-    graph=brief_analyzer_graph,
-)
-
-# Add the LangGraph endpoint at root path (AG-UI protocol)
-# Note: This handles GET / for agent discovery and POST / for agent execution
-add_langgraph_fastapi_endpoint(app, agent, "/")
-
-
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
     return {
         "status": "healthy",
         "model": os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
-        "persistence": "postgres" if DATABASE_URL and checkpointer else "memory",
+        "persistence": "postgres" if DATABASE_URL else "memory",
     }
 
 

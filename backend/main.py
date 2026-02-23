@@ -7,6 +7,7 @@ Supports PostgreSQL-backed conversation persistence via LangGraph checkpointer.
 
 import os
 import warnings
+from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
 # Suppress Pydantic warnings
@@ -24,11 +25,62 @@ from ag_ui_langgraph import add_langgraph_fastapi_endpoint
 
 from agents import create_brief_analyzer_graph
 
+
+# ---------------------------------------------------------------------------
+# Checkpointer setup: AsyncPostgresSaver for persistence, MemorySaver fallback
+# ---------------------------------------------------------------------------
+DATABASE_URL = os.getenv("DATABASE_URL")
+checkpointer = None
+_async_pool = None
+
+if DATABASE_URL:
+    try:
+        import psycopg
+        from psycopg_pool import AsyncConnectionPool
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+        # Sync setup for table creation (autocommit for CREATE INDEX CONCURRENTLY)
+        with psycopg.connect(DATABASE_URL, autocommit=True) as setup_conn:
+            PostgresSaver(setup_conn).setup()
+
+        # Create async pool (opened in lifespan, closed on shutdown)
+        _async_pool = AsyncConnectionPool(
+            conninfo=DATABASE_URL, min_size=2, max_size=10, open=False
+        )
+        checkpointer = AsyncPostgresSaver(_async_pool)
+        print("✓ PostgreSQL checkpointer configured (pool opens on startup)")
+    except ImportError:
+        print("WARNING: langgraph-checkpoint-postgres or psycopg not installed.")
+        print("         Install with: pip install langgraph-checkpoint-postgres psycopg[binary] psycopg-pool")
+        print("         Falling back to in-memory checkpointer.")
+    except Exception as e:
+        print(f"WARNING: Failed to configure PostgreSQL checkpointer: {e}")
+        print("         Falling back to in-memory checkpointer.")
+else:
+    print("INFO: DATABASE_URL not set. Using in-memory checkpointer (conversations won't persist).")
+
+
+# ---------------------------------------------------------------------------
+# Lifespan: open/close the async connection pool
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if _async_pool:
+        await _async_pool.open()
+        print("✓ PostgreSQL connection pool opened — conversations will persist")
+    yield
+    if _async_pool:
+        await _async_pool.close()
+        print("PostgreSQL connection pool closed")
+
+
 # Initialize FastAPI app
 app = FastAPI(
     title="TF Project Builder API",
     description="Backend API for Brief Extraction with CopilotKit",
     version="0.2.0",
+    lifespan=lifespan,
 )
 
 # Add CORS middleware
@@ -45,37 +97,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-# ---------------------------------------------------------------------------
-# Checkpointer setup: PostgreSQL for persistence, MemorySaver as fallback
-# ---------------------------------------------------------------------------
-DATABASE_URL = os.getenv("DATABASE_URL")
-checkpointer = None
-
-if DATABASE_URL:
-    try:
-        import psycopg
-        from psycopg_pool import ConnectionPool
-        from langgraph.checkpoint.postgres import PostgresSaver
-
-        # Run setup() with a direct autocommit connection because
-        # CREATE INDEX CONCURRENTLY cannot run inside a transaction block
-        with psycopg.connect(DATABASE_URL, autocommit=True) as setup_conn:
-            PostgresSaver(setup_conn).setup()
-
-        pool = ConnectionPool(conninfo=DATABASE_URL, min_size=2, max_size=10)
-        checkpointer = PostgresSaver(pool)
-        print(f"✓ PostgreSQL checkpointer connected — conversations will persist")
-    except ImportError:
-        print("WARNING: langgraph-checkpoint-postgres or psycopg not installed.")
-        print("         Install with: pip install langgraph-checkpoint-postgres psycopg[binary] psycopg-pool")
-        print("         Falling back to in-memory checkpointer.")
-    except Exception as e:
-        print(f"WARNING: Failed to connect PostgreSQL checkpointer: {e}")
-        print("         Falling back to in-memory checkpointer.")
-else:
-    print("INFO: DATABASE_URL not set. Using in-memory checkpointer (conversations won't persist).")
 
 
 # ---------------------------------------------------------------------------

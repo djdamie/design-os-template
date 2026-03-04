@@ -14,11 +14,21 @@ Assessment of `backend/agents/brief_analyzer.py` against LangGraph best practice
 - **User message as last HumanMessage** — The system prompt no longer embeds "User message: {user_message}". It ends with: "The conversation so far is in the messages below. The user's latest message is last. Reply to it naturally. Use plain text for conversation; use a JSON code block only when extracting or updating brief fields…" The actual user content is in the conversation list as the final `HumanMessage`.
 - **Temperature** — Default LLM temperature changed from `0.1` to `0.3` (overridable via `LLM_TEMPERATURE`). A short docstring in `get_llm()` explains the choice.
 
-**Still open (from Section 11):**
+**Message content and robustness (implemented):**
+
+- **Content normalized to string** — AG-UI can send message `content` as a list of parts. Added `_content_to_str()` and use it when reading the last user message and when building conversation for the LLM, so we never call `.lower()` or pass list content to the API. Avoids AttributeError when the user sends the second message (e.g. the brief).
+- **Defensive message conversion** — `_state_messages_to_langchain()` now: ensures `messages` is a list; supports `msg.get("text")` as well as `"content"`; skips `None`; wraps each message conversion in try/except and logs a warning for invalid entries. If conversion yields no messages, we send at least the current user message as one HumanMessage so the LLM always has input.
+- **Top-level error handling in extract_node** — The node body is wrapped in try/except. On any exception we call `logger.exception()` and return a safe state with an AI message so the request does not 500.
+
+**Tool execution and AG-UI compatibility (implemented):**
+
+- **Dedicated tool node with ToolMessage** — The AG-UI adapter expects tool results to be objects with `.tool_call_id`. We used to run tools inside the extract node and return only an AIMessage summary, so the adapter raised `'str' object has no attribute 'tool_call_id'`. Fix: tool execution is now in a separate graph node `run_tool_node` that returns `ToolMessage(content=result, tool_call_id=id)` for each tool call. Flow: extract → (if tool_calls) → tools → extract (summary pass) → END. Helpers: `_is_tool_message`, `_get_tool_calls_from_message`, `_tool_call_id`, `route_after_extract`, `_summary_after_tools`.
+
+**Still open (from Section 11 and elsewhere):**
 
 - Shorten/restructure system prompt and lead with "conversational first" (Section 11.3).
 - Use the model’s `summary` as the main reply and append structured lines after it when JSON is returned (Section 11.5).
-- Validation at boundaries, error handling, tests, logging (Sections 1.3, 5, 7, 8).
+- Validation at boundaries (schema for parsed JSON), tests, logging (Sections 1.3, 7, 8).
 
 ---
 

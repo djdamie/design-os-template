@@ -15,7 +15,7 @@ from operator import add
 logger = logging.getLogger(__name__)
 
 from langchain_groq import ChatGroq
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
@@ -792,6 +792,10 @@ async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) 
 
     last_message = messages[-1]
 
+    # If the last message is a tool result (we're in the pass after the tool node), run summary and return.
+    if _is_tool_message(last_message):
+        return await _summary_after_tools(state, config)
+
     # Handle different message types (HumanMessage from langchain or dict from AG-UI).
     # Content can be str or list of parts (e.g. [{"type": "text", "text": "..."}]); normalize to str.
     if isinstance(last_message, HumanMessage):
@@ -858,78 +862,10 @@ async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) 
         [SystemMessage(content=system_prompt)] + conversation
     )
 
-    # Handle tool calls from LLM
-    if hasattr(response, 'tool_calls') and response.tool_calls:
-        tool_map = {t.name: t for t in agent_tools}
-        tool_results_summary = []
-
-        for tool_call in response.tool_calls:
-            tool_name = tool_call['name']
-
-            # Emit tool-specific status
-            status_map = {
-                'get_project_data': 'Fetching project data...',
-                'update_project_data': 'Saving to database...',
-                'calculate_project_margins': 'Calculating margins...',
-                'trigger_workflow': 'Setting up project workspace...',
-            }
-            await copilotkit_emit_state(config, {**state, "processing_status": status_map.get(tool_name, "Processing...")})
-
-            # Execute the tool
-            tool_func = tool_map.get(tool_name)
-            if not tool_func:
-                continue
-
-            # Override user_email with authenticated user's email from state
-            # so the LLM can never accidentally use brief_sender_email
-            if tool_name == 'trigger_workflow':
-                state_email = state.get("user_email")
-                if state_email:
-                    tool_call['args']['user_email'] = state_email
-
-            try:
-                tool_result = tool_func.invoke(tool_call['args'])
-                result_data = json.loads(tool_result)
-
-                if tool_name == 'get_project_data' and "error" not in result_data:
-                    for key, value in result_data.items():
-                        if value is not None and key in ALL_FIELDS:
-                            current_brief_dict[key] = value
-                    current_brief = json.dumps(current_brief_dict, indent=2)
-
-                tool_results_summary.append({"tool": tool_name, "result": result_data})
-            except (json.JSONDecodeError, Exception) as e:
-                tool_results_summary.append({"tool": tool_name, "error": str(e)})
-
-        # Generate a natural response summarizing what happened
-        llm_no_tools = get_llm(with_tools=False)
-        summary_prompt = f"""You executed the following tool calls for the user. Summarize what happened in a friendly, concise response.
-
-Tool results:
-{json.dumps(tool_results_summary, indent=2)}
-
-Current project data:
-{current_brief}
-
-User's original message: {user_message}
-
-Respond naturally — tell the user what was done and any relevant details."""
-
-        summary_response = await llm_no_tools.ainvoke([
-            SystemMessage(content=summary_prompt),
-            HumanMessage(content="Summarize the tool results for the user.")
-        ])
-
-        return {
-            "messages": [AIMessage(content=summary_response.content)],
-            "extracted_brief": current_brief_dict,
-            "completeness": state.get("completeness", 0),
-            "project_type": state.get("project_type"),
-            "suggestion_chips": state.get("suggestion_chips", []),
-            "field_updates": [],
-            "current_project_id": project_id,
-            "processing_status": None,
-        }
+    # If LLM returned tool_calls, return only the AIMessage so the graph routes to the tool node.
+    # The AG-UI adapter expects tool results as ToolMessage objects with tool_call_id; we produce those in run_tool_node.
+    if hasattr(response, "tool_calls") and response.tool_calls:
+        return {"messages": [response]}
 
     # Parse response — dual mode: JSON (extraction) or plain text (conversation)
     content = response.content
@@ -1072,6 +1008,143 @@ def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY
     return out
 
 
+def _is_tool_message(msg: Any) -> bool:
+    """True if msg is a tool result (ToolMessage or dict with type 'tool')."""
+    if msg is None:
+        return False
+    if isinstance(msg, ToolMessage):
+        return True
+    if isinstance(msg, dict):
+        return (msg.get("type") or msg.get("role") or "").lower() == "tool"
+    return False
+
+
+def _get_tool_calls_from_message(msg: Any) -> list:
+    """Get tool_calls list from last AIMessage (supports object or dict)."""
+    if msg is None:
+        return []
+    if hasattr(msg, "tool_calls") and msg.tool_calls:
+        return list(msg.tool_calls)
+    if isinstance(msg, dict) and msg.get("tool_calls"):
+        return msg["tool_calls"]
+    return []
+
+
+def _tool_call_id(tc: Any) -> str:
+    """Get tool_call_id from a tool call dict or object."""
+    if isinstance(tc, dict):
+        return tc.get("id") or tc.get("tool_call_id") or ""
+    return getattr(tc, "id", None) or getattr(tc, "tool_call_id", None) or ""
+
+
+def run_tool_node(state: BriefAnalyzerState) -> dict:
+    """
+    Execute tool calls from the last AIMessage and return ToolMessage objects.
+    AG-UI adapter expects tool results to have .tool_call_id; we provide it here.
+    """
+    messages = state.get("messages") or []
+    if not messages:
+        return {"messages": []}
+    last = messages[-1]
+    tool_calls = _get_tool_calls_from_message(last)
+    if not tool_calls:
+        return {"messages": []}
+
+    tool_map = {t.name: t for t in agent_tools}
+    result_messages: list[ToolMessage] = []
+    current_brief_dict = dict(state.get("extracted_brief") or {})
+
+    for tool_call in tool_calls:
+        name = tool_call.get("name") if isinstance(tool_call, dict) else getattr(tool_call, "name", None)
+        args = tool_call.get("args") if isinstance(tool_call, dict) else getattr(tool_call, "args", {}) or {}
+        tc_id = _tool_call_id(tool_call)
+        if not name or not tc_id:
+            continue
+        tool_func = tool_map.get(name)
+        if not tool_func:
+            result_messages.append(ToolMessage(content=json.dumps({"error": f"Unknown tool: {name}"}), tool_call_id=tc_id))
+            continue
+        if name == "trigger_workflow" and state.get("user_email"):
+            args = {**args, "user_email": state["user_email"]}
+        try:
+            tool_result = tool_func.invoke(args)
+            if name == "get_project_data":
+                try:
+                    data = json.loads(tool_result)
+                    if "error" not in data:
+                        for k, v in data.items():
+                            if v is not None and k in ALL_FIELDS:
+                                current_brief_dict[k] = v
+                except json.JSONDecodeError:
+                    pass
+            result_messages.append(ToolMessage(content=tool_result, tool_call_id=tc_id))
+        except Exception as e:
+            result_messages.append(
+                ToolMessage(content=json.dumps({"error": str(e)}), tool_call_id=tc_id)
+            )
+
+    out = {"messages": result_messages}
+    if current_brief_dict:
+        out["extracted_brief"] = current_brief_dict
+    return out
+
+
+async def _summary_after_tools(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
+    """Run after tool node: merge tool results and generate a natural language summary."""
+    await copilotkit_emit_state(config, {**state, "processing_status": "Summarizing..."})
+    messages = state.get("messages") or []
+    current_brief_dict = dict(state.get("extracted_brief") or {})
+    project_id = resolve_project_id(state)
+    user_message = ""
+    for m in reversed(messages):
+        if isinstance(m, HumanMessage) or (isinstance(m, dict) and (m.get("type") or m.get("role")) in ("human", "user")):
+            user_message = _content_to_str(m.get("content", "") if isinstance(m, dict) else getattr(m, "content", ""))
+            break
+    current_brief = json.dumps(current_brief_dict, indent=2)
+    tool_results_text = ""
+    for m in messages:
+        if _is_tool_message(m):
+            content = m.get("content", getattr(m, "content", "")) if isinstance(m, dict) else getattr(m, "content", "")
+            tool_results_text += _content_to_str(content) + "\n"
+    summary_prompt = f"""You executed tool calls for the user. Summarize what happened in a friendly, concise response.
+
+Tool results:
+{tool_results_text}
+
+Current project data:
+{current_brief}
+
+User's message: {user_message}
+
+Respond naturally — tell the user what was done and any relevant details."""
+    llm = get_llm(with_tools=False)
+    summary_response = await llm.ainvoke([
+        SystemMessage(content=summary_prompt),
+        HumanMessage(content="Summarize the tool results for the user."),
+    ])
+    return {
+        "messages": [AIMessage(content=summary_response.content)],
+        "extracted_brief": current_brief_dict,
+        "completeness": state.get("completeness", 0),
+        "project_type": state.get("project_type"),
+        "suggestion_chips": state.get("suggestion_chips", []),
+        "field_updates": [],
+        "current_project_id": project_id,
+        "processing_status": None,
+    }
+
+
+def route_after_extract(state: BriefAnalyzerState) -> str:
+    """Route to tool node if last message has tool_calls, else END."""
+    messages = state.get("messages") or []
+    if not messages:
+        return "end"
+    last = messages[-1]
+    if _get_tool_calls_from_message(last):
+        return "tools"
+    return "end"
+
+
 def should_continue(state: BriefAnalyzerState) -> str:
     """Determine if we should continue processing"""
     return END
@@ -1093,12 +1166,14 @@ def create_brief_analyzer_graph(checkpointer=None):
     # Specify input and output schemas for proper frontend state sync
     workflow = StateGraph(BriefAnalyzerState, input=InputState, output=OutputState)
 
-    # Add nodes
+    # Add nodes: extract (LLM + optional tool_calls), tools (executes tools and returns ToolMessage with tool_call_id)
     workflow.add_node("extract", extract_node)
+    workflow.add_node("tools", run_tool_node)
 
-    # Add edges
+    # Edges: extract -> tools if tool_calls else END; tools -> extract (for summary pass)
     workflow.set_entry_point("extract")
-    workflow.add_conditional_edges("extract", should_continue)
+    workflow.add_conditional_edges("extract", route_after_extract, {"tools": "tools", "end": END})
+    workflow.add_edge("tools", "extract")
 
     # Use provided checkpointer or fall back to in-memory
     if checkpointer is None:

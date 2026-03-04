@@ -71,6 +71,21 @@ ALL_FIELDS = CRITICAL_FIELDS + IMPORTANT_FIELDS + HELPFUL_FIELDS + [
     "target_audience",
     "brand_values",
     "extraction_notes",
+    # Additional canvas fields the agent can extract from briefs
+    "language_adaptations",
+    "source_type",
+    "deliverable_formats",
+    "file_formats",
+    "stems_details",
+    "pre_clearance",
+    "previous_music",
+    "competitor_info",
+    "timing_notes",
+    "approval_risks",
+    "submission_rules",
+    "creative_deck_link",
+    "agency_brief_link",
+    "reference_playlist_link",
 ]
 
 
@@ -345,7 +360,9 @@ class ExtractedBrief(TypedDict, total=False):
     # Technical
     video_lengths: list[str]
     stems_required: bool
+    stems_details: str
     sync_points: str
+    pre_clearance: bool
     # Timeline
     deadline_date: str
     air_date: str
@@ -353,6 +370,7 @@ class ExtractedBrief(TypedDict, total=False):
     first_presentation_date: str
     client_presentation_date: str
     kickoff_date: str
+    timing_notes: str
     # Who
     brief_sender_name: str
     brief_sender_email: str
@@ -361,8 +379,21 @@ class ExtractedBrief(TypedDict, total=False):
     campaign_context: str
     target_audience: str
     brand_values: list[str]
+    previous_music: str
+    competitor_info: str
+    # Sourcing & Deliverables
+    language_adaptations: list[str]
+    source_type: str
+    submission_rules: str
+    deliverable_formats: list[str]
+    file_formats: list[str]
+    # Links
+    creative_deck_link: str
+    agency_brief_link: str
+    reference_playlist_link: str
     # Notes
     extraction_notes: str  # Agent observations about ambiguous/interpreted information
+    approval_risks: str
 
 
 class SuggestionChip(TypedDict):
@@ -609,20 +640,34 @@ Be conversational and helpful. You're a knowledgeable colleague, not a rigid for
 - must_avoid: Things to avoid in the music
 - vocals_preference: "instrumental", "vocals", "either", or "specific"
 - video_lengths: List of video/spot lengths (e.g., ["60s", "30s", "15s"])
+- language_adaptations: List of language versions needed (e.g., ["DE", "EN", "FR"])
 - stems_required: Whether stems are needed (true/false)
+- stems_details: Specific stem requirements (e.g., "vocals separate, drums separate")
 - sync_points: Description of key sync points in the edit
+- pre_clearance: Whether pre-clearance is required (true/false)
+- source_type: How music will be sourced ("Internal only", "Request + playlist", "Label/publisher briefing", "Blanket license", "Bespoke composition")
+- submission_rules: Any rules for music submissions
+- deliverable_formats: List of delivery formats (e.g., ["playlist link", "shortlist file", "presentation deck"])
+- file_formats: Required audio file formats (e.g., ["WAV", "MP3", "stems"])
 - deadline_date: When music is needed (ISO date if possible, e.g., "2025-12-15")
 - air_date: When the campaign airs (ISO date if possible)
 - deadline_urgency: "standard", "rush", or "urgent"
 - first_presentation_date: Date of first internal presentation / shortlist delivery to agency
 - client_presentation_date: Date the music is presented to the end client
 - kickoff_date: When the project starts
+- timing_notes: Additional timing context or scheduling notes
 - brief_sender_name: Name of person who sent the brief
 - brief_sender_email: Email of person who sent the brief
 - brief_sender_role: Role/title of brief sender
 - campaign_context: Background information about the campaign or product launch
 - target_audience: Who the campaign is aimed at (demographics, psychographics)
 - brand_values: List of brand attributes or values mentioned (e.g., ["innovative", "premium", "sustainable"])
+- previous_music: Past music used by this client or brand
+- competitor_info: Competitor music usage or references
+- creative_deck_link: URL to creative deck if provided
+- agency_brief_link: URL to original agency brief document
+- reference_playlist_link: URL to reference playlist (Spotify, Apple Music, etc.)
+- approval_risks: Known approval challenges or risks
 - extraction_notes: Your observations about ambiguous or interpreted information. Use this to note things like:
   - "Air date was 'mid-March' - interpreted as March 15, 2026"
   - "Budget described as 'around 18k' - may need confirmation"

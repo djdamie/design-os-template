@@ -132,6 +132,7 @@ interface BriefAnalyzerState {
   field_updates: string[]
   current_project_id: string | null  // Project ID for fetching data from database
   processing_status: string | null
+  user_email: string | null  // Logged-in user's email (for trigger_workflow)
 }
 
 function messageContentToText(content: unknown): string {
@@ -165,6 +166,7 @@ const EMPTY_AGENT_STATE: BriefAnalyzerState = {
   field_updates: [],
   current_project_id: null,
   processing_status: null,
+  user_email: null,
 }
 
 export default function BriefWorkspacePage({
@@ -230,6 +232,18 @@ export default function BriefWorkspacePage({
       }
     })
   }, [id])
+
+  // Sync logged-in user's email into agent state so trigger_workflow uses it
+  useEffect(() => {
+    const setStateFn = setStateRef.current
+    const email = tfUser?.email
+    if (!setStateFn || !email) return
+    setStateFn((prev) => {
+      const previous = prev || EMPTY_AGENT_STATE
+      if (previous.user_email === email) return previous
+      return { ...previous, user_email: email }
+    })
+  }, [tfUser?.email])
 
   // Reset only local UI overrides when the route project changes.
   useEffect(() => {

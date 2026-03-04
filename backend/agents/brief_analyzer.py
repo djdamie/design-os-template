@@ -444,6 +444,7 @@ class SuggestionChip(TypedDict):
 class InputState(CopilotKitState):
     """Input state - what we receive from the frontend"""
     current_project_id: str | None
+    user_email: str | None  # Logged-in user's email (NOT brief sender)
 
 
 class OutputState(CopilotKitState):
@@ -656,6 +657,7 @@ Be conversational and helpful. You're a knowledgeable colleague, not a rigid for
 - When the user pastes a brief and you extract fields, include them in your JSON response for the frontend to display. If the user then says "save it" or "looks good", use `update_project_data` to persist.
 - When discussing budgets, proactively use `calculate_project_margins` to show the user the economics.
 - Only use `trigger_workflow` when the user explicitly asks to set up integrations or sync the brief.
+- The logged-in user's email is: {user_email}. When calling trigger_workflow, use THIS email — NOT the brief sender's email. The brief sender is a client contact; the user_email is the TF staff member using this tool.
 - For all date fields, use plain date format YYYY-MM-DD (e.g., "2026-06-15"), NOT ISO datetime with timezone.
 
 **EXTRACTABLE FIELDS** (extract these when the user pastes a brief or provides this information):
@@ -797,6 +799,7 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
         current_brief=current_brief,
         user_message=user_message,
         project_id=project_id or "Not saved yet",
+        user_email=state.get("user_email") or "Unknown",
     )
 
     response = await llm.ainvoke([
@@ -825,6 +828,13 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
             tool_func = tool_map.get(tool_name)
             if not tool_func:
                 continue
+
+            # Override user_email with authenticated user's email from state
+            # so the LLM can never accidentally use brief_sender_email
+            if tool_name == 'trigger_workflow':
+                state_email = state.get("user_email")
+                if state_email:
+                    tool_call['args']['user_email'] = state_email
 
             try:
                 tool_result = tool_func.invoke(tool_call['args'])

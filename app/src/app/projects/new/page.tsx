@@ -18,6 +18,7 @@ import {
 } from '@/lib/brief-to-canvas'
 import { calculateCompleteness } from '@/hooks/use-canvas-data'
 import { useTeamMembers } from '@/hooks/use-team-members'
+import { useAuth } from '@/components/providers/AuthProvider'
 
 // LangGraph message format from AG-UI
 interface LangGraphMessage {
@@ -37,6 +38,7 @@ interface BriefAnalyzerState {
   field_updates: string[]
   current_project_id: string | null
   processing_status: string | null
+  user_email: string | null
 }
 
 const EMPTY_AGENT_STATE: BriefAnalyzerState = {
@@ -48,9 +50,11 @@ const EMPTY_AGENT_STATE: BriefAnalyzerState = {
   field_updates: [],
   current_project_id: null,
   processing_status: null,
+  user_email: null,
 }
 
 export default function NewProjectPage() {
+  const { tfUser } = useAuth()
   const [typeOverride, setTypeOverride] = useState<ProjectType | null>(null)
   // Local state for user field edits (overrides agent state)
   const [localFieldOverrides, setLocalFieldOverrides] = useState<Record<string, unknown>>({})
@@ -82,6 +86,17 @@ export default function NewProjectPage() {
     setTypeOverride(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Sync logged-in user's email into agent state so trigger_workflow uses it
+  useEffect(() => {
+    const email = tfUser?.email
+    if (!email) return
+    setState((prev) => {
+      const previous = prev || EMPTY_AGENT_STATE
+      if (previous.user_email === email) return previous
+      return { ...previous, user_email: email }
+    })
+  }, [tfUser?.email, setState])
 
   // Get extracted brief from agent state, merged with local overrides
   const extractedBrief = useMemo(() => {

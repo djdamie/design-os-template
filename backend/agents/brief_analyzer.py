@@ -7,15 +7,12 @@ for the TF Project Builder.
 
 import os
 import json
-import logging
 import httpx
 from typing import TypedDict, Annotated, Any
 from operator import add
 
-logger = logging.getLogger(__name__)
-
 from langchain_groq import ChatGroq
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
@@ -92,25 +89,6 @@ ALL_FIELDS = CRITICAL_FIELDS + IMPORTANT_FIELDS + HELPFUL_FIELDS + [
 ]
 
 
-def _content_to_str(content: Any) -> str:
-    """Normalize message content to a string. AG-UI/OpenAI can send content as a list of parts (e.g. [{\"type\": \"text\", \"text\": \"...\"}])."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict) and "text" in part:
-                parts.append(str(part["text"]))
-            else:
-                parts.append(str(part))
-        return "\n".join(parts) if parts else ""
-    return str(content)
-
-
 def resolve_project_id(state: dict[str, Any]) -> str | None:
     """Resolve project UUID from explicit state first, then Copilot thread metadata."""
     explicit = state.get("current_project_id")
@@ -150,7 +128,7 @@ def get_project_data(project_id: str) -> str:
     """
     try:
         # Make sync request to the Next.js API
-        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=10.0) as client:
             response = client.get(f"{FRONTEND_API_URL}/api/projects/{project_id}")
             
             if response.status_code == 404:
@@ -262,7 +240,7 @@ def update_project_data(project_id: str, updates_json: str) -> str:
     """
     try:
         fields = json.loads(updates_json) if isinstance(updates_json, str) else updates_json
-        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=15.0) as client:
             response = client.put(
                 f"{FRONTEND_API_URL}/api/projects/{project_id}",
                 json=fields,
@@ -369,7 +347,7 @@ def trigger_workflow(project_id: str, action: str, user_email: str = "") -> str:
         if user_email:
             payload["user_email"] = user_email
 
-        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=30.0) as client:
             response = client.post(
                 f"{FRONTEND_API_URL}/api/projects/{project_id}",
                 json=payload,
@@ -486,12 +464,11 @@ class BriefAnalyzerState(InputState, OutputState):
 
 
 def get_llm(with_tools: bool = False):
-    """Initialize the LLM with Groq, optionally with tools bound.
-    Temperature 0.3 allows more natural, conversational variation while keeping extraction consistent."""
+    """Initialize the LLM with Groq, optionally with tools bound"""
     llm = ChatGroq(
         model=os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
         api_key=os.getenv("GROQ_API_KEY"),
-        temperature=float(os.getenv("LLM_TEMPERATURE", "0.3")),
+        temperature=0.1,
     )
     if with_tools:
         return llm.bind_tools(agent_tools)
@@ -750,39 +727,16 @@ Use Mode 1 ONLY when there are actual brief fields to extract or update. For eve
 Current extracted data:
 {current_brief}
 
-The conversation so far is in the messages below. The user's latest message is last. Reply to it naturally. Use plain text for conversation; use a JSON code block only when extracting or updating brief fields from a pasted brief or an explicit update request."""
+User message:
+{user_message}"""
 
 
 async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
     """Process user message — extract brief data or have a natural conversation"""
-    try:
-        return await _extract_node_impl(state, config)
-    except Exception as e:
-        logger.exception("extract_node failed: %s", e)
-        # Return safe state so the request doesn't 500 and user sees a message
-        return {
-            "messages": [
-                AIMessage(
-                    content="Something went wrong while processing your message. Please try again or paste the brief in smaller chunks."
-                )
-            ],
-            "extracted_brief": state.get("extracted_brief") or {},
-            "completeness": state.get("completeness", 0),
-            "project_type": state.get("project_type"),
-            "suggestion_chips": state.get("suggestion_chips", []),
-            "field_updates": [],
-            "current_project_id": resolve_project_id(state),
-            "processing_status": None,
-        }
-
-
-async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
-    """Inner implementation of extract_node."""
     llm = get_llm(with_tools=True)
 
-    # Get the last user message; ensure messages is always a list
-    raw_messages = state.get("messages")
-    messages = raw_messages if isinstance(raw_messages, list) else []
+    # Get the last user message
+    messages = state.get("messages", [])
     if not messages:
         return {
             "messages": [AIMessage(content="Hi! I'm your TF project assistant. Paste a client brief and I'll extract the key details, or just ask me anything about your project.")],
@@ -792,18 +746,13 @@ async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) 
 
     last_message = messages[-1]
 
-    # If the last message is a tool result (we're in the pass after the tool node), run summary and return.
-    if _is_tool_message(last_message):
-        return await _summary_after_tools(state, config)
-
-    # Handle different message types (HumanMessage from langchain or dict from AG-UI).
-    # Content can be str or list of parts (e.g. [{"type": "text", "text": "..."}]); normalize to str.
+    # Handle different message types (HumanMessage from langchain or dict from AG-UI)
     if isinstance(last_message, HumanMessage):
-        user_message = _content_to_str(last_message.content)
+        user_message = last_message.content
     elif isinstance(last_message, dict):
-        user_message = _content_to_str(last_message.get("content", ""))
+        user_message = last_message.get("content", "")
     elif hasattr(last_message, "content"):
-        user_message = _content_to_str(last_message.content)
+        user_message = last_message.content
     else:
         return {
             "messages": [AIMessage(content="I couldn't read your message. Could you try again?")],
@@ -845,27 +794,91 @@ async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) 
     else:
         await copilotkit_emit_state(config, {**state, "processing_status": "Thinking..."})
 
-    # Build system prompt (no user message embedded — conversation history is sent as messages)
-    system_prompt = EXTRACTION_PROMPT.format(
+    # Create prompt and invoke LLM
+    prompt = EXTRACTION_PROMPT.format(
         current_brief=current_brief,
+        user_message=user_message,
         project_id=project_id or "Not saved yet",
         user_email=state.get("user_email") or "Unknown",
     )
 
-    # Send conversation history so the model has context; last message is the user's current message.
-    # If conversion yields nothing (e.g. unexpected format), send at least the current user message.
-    conversation = _state_messages_to_langchain(messages)
-    if not conversation:
-        conversation = [HumanMessage(content=user_message)]
+    response = await llm.ainvoke([
+        SystemMessage(content=prompt),
+        HumanMessage(content="Respond to the user naturally. Use JSON format only if you are extracting or updating brief fields. For questions, conversation, or anything else, respond in plain text.")
+    ])
 
-    response = await llm.ainvoke(
-        [SystemMessage(content=system_prompt)] + conversation
-    )
+    # Handle tool calls from LLM
+    if hasattr(response, 'tool_calls') and response.tool_calls:
+        tool_map = {t.name: t for t in agent_tools}
+        tool_results_summary = []
 
-    # If LLM returned tool_calls, return only the AIMessage so the graph routes to the tool node.
-    # The AG-UI adapter expects tool results as ToolMessage objects with tool_call_id; we produce those in run_tool_node.
-    if hasattr(response, "tool_calls") and response.tool_calls:
-        return {"messages": [response]}
+        for tool_call in response.tool_calls:
+            tool_name = tool_call['name']
+
+            # Emit tool-specific status
+            status_map = {
+                'get_project_data': 'Fetching project data...',
+                'update_project_data': 'Saving to database...',
+                'calculate_project_margins': 'Calculating margins...',
+                'trigger_workflow': 'Setting up project workspace...',
+            }
+            await copilotkit_emit_state(config, {**state, "processing_status": status_map.get(tool_name, "Processing...")})
+
+            # Execute the tool
+            tool_func = tool_map.get(tool_name)
+            if not tool_func:
+                continue
+
+            # Override user_email with authenticated user's email from state
+            # so the LLM can never accidentally use brief_sender_email
+            if tool_name == 'trigger_workflow':
+                state_email = state.get("user_email")
+                if state_email:
+                    tool_call['args']['user_email'] = state_email
+
+            try:
+                tool_result = tool_func.invoke(tool_call['args'])
+                result_data = json.loads(tool_result)
+
+                if tool_name == 'get_project_data' and "error" not in result_data:
+                    for key, value in result_data.items():
+                        if value is not None and key in ALL_FIELDS:
+                            current_brief_dict[key] = value
+                    current_brief = json.dumps(current_brief_dict, indent=2)
+
+                tool_results_summary.append({"tool": tool_name, "result": result_data})
+            except (json.JSONDecodeError, Exception) as e:
+                tool_results_summary.append({"tool": tool_name, "error": str(e)})
+
+        # Generate a natural response summarizing what happened
+        llm_no_tools = get_llm(with_tools=False)
+        summary_prompt = f"""You executed the following tool calls for the user. Summarize what happened in a friendly, concise response.
+
+Tool results:
+{json.dumps(tool_results_summary, indent=2)}
+
+Current project data:
+{current_brief}
+
+User's original message: {user_message}
+
+Respond naturally — tell the user what was done and any relevant details."""
+
+        summary_response = await llm_no_tools.ainvoke([
+            SystemMessage(content=summary_prompt),
+            HumanMessage(content="Summarize the tool results for the user.")
+        ])
+
+        return {
+            "messages": [AIMessage(content=summary_response.content)],
+            "extracted_brief": current_brief_dict,
+            "completeness": state.get("completeness", 0),
+            "project_type": state.get("project_type"),
+            "suggestion_chips": state.get("suggestion_chips", []),
+            "field_updates": [],
+            "current_project_id": project_id,
+            "processing_status": None,
+        }
 
     # Parse response — dual mode: JSON (extraction) or plain text (conversation)
     content = response.content
@@ -964,141 +977,6 @@ async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) 
         }
 
 
-# Max conversation turns to send to the LLM (user+assistant pairs). Keeps context manageable and encourages conversational continuity.
-MAX_HISTORY_MESSAGES = 20
-
-
-def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list[BaseMessage]:
-    """Convert state messages (AG-UI or LangChain format) to LangChain messages for the LLM. Preserves order and caps length."""
-    out: list[BaseMessage] = []
-    if not isinstance(messages, list):
-        return out
-    try:
-        chunk = list(messages)[-max_messages:]
-    except (TypeError, ValueError):
-        return out
-    for msg in chunk:
-        try:
-            if msg is None:
-                continue
-            if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
-                content = _content_to_str(getattr(msg, "content", None))
-                out.append(type(msg)(content=content))
-                continue
-            if isinstance(msg, dict):
-                content = _content_to_str(msg.get("content") or msg.get("text") or "")
-                role = (msg.get("type") or msg.get("role") or "").lower()
-                if role in ("human", "user"):
-                    out.append(HumanMessage(content=content))
-                elif role in ("ai", "assistant"):
-                    out.append(AIMessage(content=content))
-                elif role == "system":
-                    out.append(SystemMessage(content=content))
-                else:
-                    out.append(HumanMessage(content=content))
-                continue
-            if hasattr(msg, "content"):
-                content = _content_to_str(getattr(msg, "content", None))
-                out.append(
-                    AIMessage(content=content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=content)
-                )
-        except Exception as e:
-            logger.warning("Skip invalid message in history: %s", e)
-            continue
-    return out
-
-
-def _is_tool_message(msg: Any) -> bool:
-    """True if msg is a tool result (ToolMessage or dict with type 'tool')."""
-    if msg is None:
-        return False
-    if isinstance(msg, ToolMessage):
-        return True
-    if isinstance(msg, dict):
-        return (msg.get("type") or msg.get("role") or "").lower() == "tool"
-    return False
-
-
-def _get_tool_calls_from_message(msg: Any) -> list:
-    """Get tool_calls list from last AIMessage (supports object or dict)."""
-    if msg is None:
-        return []
-    if hasattr(msg, "tool_calls") and msg.tool_calls:
-        return list(msg.tool_calls)
-    if isinstance(msg, dict) and msg.get("tool_calls"):
-        return msg["tool_calls"]
-    return []
-
-
-async def _summary_after_tools(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
-    """Run after tool node: merge tool results and generate a natural language summary."""
-    await copilotkit_emit_state(config, {**state, "processing_status": "Summarizing..."})
-    messages = state.get("messages") or []
-    current_brief_dict = dict(state.get("extracted_brief") or {})
-    project_id = resolve_project_id(state)
-    user_message = ""
-    for m in reversed(messages):
-        if isinstance(m, HumanMessage) or (isinstance(m, dict) and (m.get("type") or m.get("role")) in ("human", "user")):
-            user_message = _content_to_str(m.get("content", "") if isinstance(m, dict) else getattr(m, "content", ""))
-            break
-    # Merge tool results (e.g. get_project_data) into brief before summarizing
-    for m in messages:
-        if _is_tool_message(m):
-            raw = m.get("content", getattr(m, "content", "")) if isinstance(m, dict) else getattr(m, "content", "")
-            try:
-                data = json.loads(_content_to_str(raw))
-                if isinstance(data, dict) and "error" not in data:
-                    for k, v in data.items():
-                        if v is not None and k in ALL_FIELDS:
-                            current_brief_dict[k] = v
-            except (json.JSONDecodeError, TypeError):
-                pass
-
-    current_brief = json.dumps(current_brief_dict, indent=2)
-    tool_results_text = ""
-    for m in messages:
-        if _is_tool_message(m):
-            content = m.get("content", getattr(m, "content", "")) if isinstance(m, dict) else getattr(m, "content", "")
-            tool_results_text += _content_to_str(content) + "\n"
-    summary_prompt = f"""You executed tool calls for the user. Summarize what happened in a friendly, concise response.
-
-Tool results:
-{tool_results_text}
-
-Current project data:
-{current_brief}
-
-User's message: {user_message}
-
-Respond naturally — tell the user what was done and any relevant details."""
-    llm = get_llm(with_tools=False)
-    summary_response = await llm.ainvoke([
-        SystemMessage(content=summary_prompt),
-        HumanMessage(content="Summarize the tool results for the user."),
-    ])
-    return {
-        "messages": [AIMessage(content=summary_response.content)],
-        "extracted_brief": current_brief_dict,
-        "completeness": state.get("completeness", 0),
-        "project_type": state.get("project_type"),
-        "suggestion_chips": state.get("suggestion_chips", []),
-        "field_updates": [],
-        "current_project_id": project_id,
-        "processing_status": None,
-    }
-
-
-def route_after_extract(state: BriefAnalyzerState) -> str:
-    """Route to tool node if last message has tool_calls, else END."""
-    messages = state.get("messages") or []
-    if not messages:
-        return "end"
-    last = messages[-1]
-    if _get_tool_calls_from_message(last):
-        return "tools"
-    return "end"
-
-
 def should_continue(state: BriefAnalyzerState) -> str:
     """Determine if we should continue processing"""
     return END
@@ -1120,14 +998,12 @@ def create_brief_analyzer_graph(checkpointer=None):
     # Specify input and output schemas for proper frontend state sync
     workflow = StateGraph(BriefAnalyzerState, input=InputState, output=OutputState)
 
-    # Add nodes: extract (LLM + optional tool_calls), tools (executes tools and returns ToolMessage with tool_call_id)
+    # Add nodes
     workflow.add_node("extract", extract_node)
-    workflow.add_node("tools", ToolNode(agent_tools))
 
-    # Edges: extract -> tools if tool_calls else END; tools -> extract (for summary pass)
+    # Add edges
     workflow.set_entry_point("extract")
-    workflow.add_conditional_edges("extract", route_after_extract, {"tools": "tools", "end": END})
-    workflow.add_edge("tools", "extract")
+    workflow.add_conditional_edges("extract", should_continue)
 
     # Use provided checkpointer or fall back to in-memory
     if checkpointer is None:

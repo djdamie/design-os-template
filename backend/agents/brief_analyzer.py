@@ -64,6 +64,7 @@ ALL_FIELDS = CRITICAL_FIELDS + IMPORTANT_FIELDS + HELPFUL_FIELDS + [
     "must_avoid",
     "deadline_urgency",
     "first_presentation_date",
+    "client_presentation_date",
     "kickoff_date",
     "brief_sender_role",
     "campaign_context",
@@ -350,6 +351,7 @@ class ExtractedBrief(TypedDict, total=False):
     air_date: str
     deadline_urgency: str
     first_presentation_date: str
+    client_presentation_date: str
     kickoff_date: str
     # Who
     brief_sender_name: str
@@ -612,7 +614,8 @@ Be conversational and helpful. You're a knowledgeable colleague, not a rigid for
 - deadline_date: When music is needed (ISO date if possible, e.g., "2025-12-15")
 - air_date: When the campaign airs (ISO date if possible)
 - deadline_urgency: "standard", "rush", or "urgent"
-- first_presentation_date: Date of first client presentation
+- first_presentation_date: Date of first internal presentation / shortlist delivery to agency
+- client_presentation_date: Date the music is presented to the end client
 - kickoff_date: When the project starts
 - brief_sender_name: Name of person who sent the brief
 - brief_sender_email: Email of person who sent the brief
@@ -721,6 +724,9 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
 
     # Handle tool calls from LLM
     if hasattr(response, 'tool_calls') and response.tool_calls:
+        tool_map = {t.name: t for t in agent_tools}
+        tool_results_summary = []
+
         for tool_call in response.tool_calls:
             tool_name = tool_call['name']
 
@@ -729,43 +735,58 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
                 'get_project_data': 'Fetching project data...',
                 'update_project_data': 'Saving to database...',
                 'calculate_project_margins': 'Calculating margins...',
-                'trigger_workflow': 'Triggering workflow...',
+                'trigger_workflow': 'Setting up project workspace...',
             }
             await copilotkit_emit_state(config, {**state, "processing_status": status_map.get(tool_name, "Processing...")})
 
-            if tool_name == 'get_project_data':
-                tool_result = get_project_data.invoke(tool_call['args'])
-                try:
-                    fetched_data = json.loads(tool_result)
-                    if "error" not in fetched_data:
-                        for key, value in fetched_data.items():
-                            if value is not None and key in ALL_FIELDS:
-                                current_brief_dict[key] = value
-                        current_brief = json.dumps(current_brief_dict, indent=2)
+            # Execute the tool
+            tool_func = tool_map.get(tool_name)
+            if not tool_func:
+                continue
 
-                        llm_no_tools = get_llm(with_tools=False)
-                        answer_prompt = f"""Based on this project data, answer the user's question concisely and helpfully.
+            try:
+                tool_result = tool_func.invoke(tool_call['args'])
+                result_data = json.loads(tool_result)
 
-Project Data:
+                if tool_name == 'get_project_data' and "error" not in result_data:
+                    for key, value in result_data.items():
+                        if value is not None and key in ALL_FIELDS:
+                            current_brief_dict[key] = value
+                    current_brief = json.dumps(current_brief_dict, indent=2)
+
+                tool_results_summary.append({"tool": tool_name, "result": result_data})
+            except (json.JSONDecodeError, Exception) as e:
+                tool_results_summary.append({"tool": tool_name, "error": str(e)})
+
+        # Generate a natural response summarizing what happened
+        llm_no_tools = get_llm(with_tools=False)
+        summary_prompt = f"""You executed the following tool calls for the user. Summarize what happened in a friendly, concise response.
+
+Tool results:
+{json.dumps(tool_results_summary, indent=2)}
+
+Current project data:
 {current_brief}
 
-User Question: {user_message}
+User's original message: {user_message}
 
-Provide a clear, direct answer."""
+Respond naturally — tell the user what was done and any relevant details."""
 
-                        answer_response = await llm_no_tools.ainvoke([
-                            SystemMessage(content=answer_prompt),
-                            HumanMessage(content="Answer the question based on the project data.")
-                        ])
+        summary_response = await llm_no_tools.ainvoke([
+            SystemMessage(content=summary_prompt),
+            HumanMessage(content="Summarize the tool results for the user.")
+        ])
 
-                        return {
-                            "messages": [AIMessage(content=answer_response.content)],
-                            "extracted_brief": current_brief_dict,
-                            "current_project_id": project_id,
-                            "processing_status": None,
-                        }
-                except json.JSONDecodeError:
-                    pass
+        return {
+            "messages": [AIMessage(content=summary_response.content)],
+            "extracted_brief": current_brief_dict,
+            "completeness": state.get("completeness", 0),
+            "project_type": state.get("project_type"),
+            "suggestion_chips": state.get("suggestion_chips", []),
+            "field_updates": [],
+            "current_project_id": project_id,
+            "processing_status": None,
+        }
 
     # Parse response — dual mode: JSON (extraction) or plain text (conversation)
     content = response.content

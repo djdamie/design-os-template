@@ -152,12 +152,53 @@ export async function PUT(
     // Accept both DB column names and canonical names from the agent
     // (agent uses client_name, budget_amount, etc.; DB uses client, budget_min, etc.)
 
-    // Helper: coerce a value to string[] for array columns
+    // Type coercion helpers — the agent sends values in whatever type the LLM
+    // chooses (string for arrays, "yes" for booleans, "€175,000" for numbers).
+    // Supabase columns have strict types, so we coerce at the boundary.
+
     const toStringArray = (val: unknown): string[] | undefined => {
       if (!val) return undefined
       if (Array.isArray(val)) return val.map(String)
       if (typeof val === 'string') return val.split(',').map((s: string) => s.trim()).filter(Boolean)
       return undefined
+    }
+
+    const toBool = (val: unknown): boolean | undefined => {
+      if (val === undefined || val === null) return undefined
+      if (typeof val === 'boolean') return val
+      if (typeof val === 'string') {
+        const lower = val.toLowerCase().trim()
+        if (['yes', 'true', '1'].includes(lower)) return true
+        if (['no', 'false', '0', 'none'].includes(lower)) return false
+      }
+      return undefined
+    }
+
+    const toNumber = (val: unknown): number | undefined => {
+      if (val === undefined || val === null) return undefined
+      if (typeof val === 'number') return val
+      if (typeof val === 'string') {
+        const cleaned = val.replace(/[€$£,\s]/g, '')
+        const num = parseFloat(cleaned)
+        return isNaN(num) ? undefined : num
+      }
+      return undefined
+    }
+
+    const toRefTracks = (val: unknown): { artist: string; title: string; notes?: string }[] | undefined => {
+      if (!val) return undefined
+      if (!Array.isArray(val)) return undefined
+      return val.map((item: unknown) => {
+        if (typeof item === 'string') {
+          const parts = item.split(/\s[-–—:]\s/, 2)
+          return { artist: parts[0]?.trim() || '', title: parts[1]?.trim() || item }
+        }
+        if (typeof item === 'object' && item !== null) {
+          const obj = item as Record<string, unknown>
+          return { artist: String(obj.artist || ''), title: String(obj.title || ''), ...(obj.notes ? { notes: String(obj.notes) } : {}) }
+        }
+        return { artist: '', title: String(item) }
+      })
     }
 
     const briefUpdate: Partial<TFBrief> = {
@@ -166,13 +207,13 @@ export async function PUT(
       agency: body.agency || body.agency_name,
       brand: body.brand || body.brand_name,
       project_title: body.project_title,
-      media: body.media || body.media_types,
+      media: toStringArray(body.media || body.media_types),
       term: body.term || body.term_length,
-      territory: body.territory,
+      territory: toStringArray(body.territory),
       budget_raw: body.budget_raw || (body.budget_amount != null ? String(body.budget_amount) : undefined),
-      budget_min: body.budget_min ?? body.budget_amount,
-      budget_max: body.budget_max,
-      exclusivity: body.exclusivity,
+      budget_min: toNumber(body.budget_min ?? body.budget_amount),
+      budget_max: toNumber(body.budget_max),
+      exclusivity: toBool(body.exclusivity),
       exclusivity_details: body.exclusivity_details,
       // Brief sender info
       brief_sender_name: body.brief_sender_name,
@@ -184,24 +225,24 @@ export async function PUT(
       keywords: toStringArray(body.keywords || body.mood_keywords),
       genres: toStringArray(body.genres || body.genre_preferences),
       mood_descriptors: toStringArray(body.mood_descriptors),
-      reference_tracks: body.reference_tracks,
-      instruments: body.instruments,
+      reference_tracks: toRefTracks(body.reference_tracks),
+      instruments: toStringArray(body.instruments),
       vocals_preference: body.vocals_preference,
       must_avoid: body.must_avoid,
       lyrics_requirements: body.lyrics_requirements,
       // Technical (accept canonical: video_lengths)
-      lengths: body.lengths || body.video_lengths,
-      cutdowns: body.cutdowns,
-      stems_required: body.stems_required,
+      lengths: toStringArray(body.lengths || body.video_lengths),
+      cutdowns: toStringArray(body.cutdowns),
+      stems_required: toBool(body.stems_required),
       sync_points: body.sync_points,
       source_type: body.source_type,
-      deliverable_formats: body.deliverable_formats,
-      file_formats: body.file_formats,
-      language_adaptations: body.language_adaptations,
+      deliverable_formats: toStringArray(body.deliverable_formats),
+      file_formats: toStringArray(body.file_formats),
+      language_adaptations: toStringArray(body.language_adaptations),
       // Context
       campaign_context: body.campaign_context,
       target_audience: body.target_audience,
-      brand_values: body.brand_values,
+      brand_values: toStringArray(body.brand_values),
       // Timeline - sanitize dates to prevent invalid timestamp errors
       // (accept canonical: deadline_date)
       submission_deadline: sanitizeDate(body.submission_deadline || body.deadline_date),
@@ -219,8 +260,8 @@ export async function PUT(
       // Metadata
       extraction_status: body.extraction_status,
       brief_quality: body.brief_quality,
-      completion_rate: body.completion_rate || body.completeness,
-      missing_information: body.missing_information,
+      completion_rate: toNumber(body.completion_rate || body.completeness),
+      missing_information: toStringArray(body.missing_information),
       extraction_notes: body.extraction_notes,
       updated_at: new Date().toISOString(),
     }

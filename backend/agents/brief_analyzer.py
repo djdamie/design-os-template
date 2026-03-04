@@ -146,32 +146,69 @@ def get_project_data(project_id: str) -> str:
             elif brief is None:
                 brief = {}
             
-            # Format the relevant data for the agent
+            # Format data using canonical field names (matching ALL_FIELDS)
+            # DB column names differ from canonical names in several cases
             project_info = {
                 "project_id": data.get("id"),
                 "case_number": data.get("case_number"),
                 "project_type": data.get("project_type"),
                 "status": data.get("status"),
+                # Business
                 "project_title": brief.get("project_title") or data.get("project_title"),
-                "client": brief.get("client"),
-                "agency": brief.get("agency"),
-                "brand": brief.get("brand"),
+                "client_name": brief.get("client"),
+                "agency_name": brief.get("agency"),
+                "brand_name": brief.get("brand"),
                 "budget_amount": brief.get("budget_min"),
-                "budget_currency": "EUR",  # Default
+                "budget_currency": "EUR",
                 "territory": brief.get("territory"),
                 "media_types": brief.get("media"),
                 "term_length": brief.get("term"),
                 "exclusivity": brief.get("exclusivity"),
-                "creative_direction": brief.get("mood") or brief.get("creative_direction"),
+                "exclusivity_details": brief.get("exclusivity_details"),
+                # Creative
+                "creative_direction": brief.get("creative_direction") or brief.get("mood"),
                 "mood_keywords": brief.get("keywords"),
                 "genre_preferences": brief.get("genres"),
                 "reference_tracks": brief.get("reference_tracks"),
                 "vocals_preference": brief.get("vocals_preference"),
+                "must_avoid": brief.get("must_avoid"),
+                # Technical
                 "video_lengths": brief.get("lengths"),
+                "stems_required": brief.get("stems_required"),
+                "stems_details": brief.get("stems_details"),
+                "sync_points": brief.get("sync_points"),
+                "pre_clearance": brief.get("pre_clearance"),
+                # Sourcing & Deliverables
+                "source_type": brief.get("source_type"),
+                "deliverable_formats": brief.get("deliverable_formats"),
+                "file_formats": brief.get("file_formats"),
+                "language_adaptations": brief.get("language_adaptations"),
+                "submission_rules": brief.get("submission_rules"),
+                # Timeline (all dates)
                 "deadline_date": brief.get("submission_deadline"),
+                "first_presentation_date": brief.get("first_presentation_date"),
+                "client_presentation_date": brief.get("client_presentation_date"),
                 "air_date": brief.get("air_date"),
+                "kickoff_date": brief.get("kickoff_date"),
+                "deadline_urgency": brief.get("deadline_urgency"),
+                "timing_notes": brief.get("timing_notes"),
+                # Who
                 "brief_sender_name": brief.get("brief_sender_name"),
                 "brief_sender_email": brief.get("brief_sender_email"),
+                "brief_sender_role": brief.get("brief_sender_role"),
+                # Context
+                "campaign_context": brief.get("campaign_context"),
+                "target_audience": brief.get("target_audience"),
+                "brand_values": brief.get("brand_values"),
+                "previous_music": brief.get("previous_music"),
+                "competitor_info": brief.get("competitor_info"),
+                "approval_risks": brief.get("approval_risks"),
+                # Links
+                "creative_deck_link": brief.get("creative_deck_link"),
+                "agency_brief_link": brief.get("agency_brief_link"),
+                "reference_playlist_link": brief.get("reference_playlist_link"),
+                # Notes
+                "extraction_notes": brief.get("extraction_notes"),
                 "completion_rate": brief.get("completion_rate"),
             }
             

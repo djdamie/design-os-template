@@ -193,7 +193,7 @@ export default function BriefWorkspacePage({
   const modifiedFieldIds = useRef<Set<string>>(new Set())
 
   // CopilotKit hooks for bidirectional sync
-  const { appendMessage, isLoading, visibleMessages } = useCopilotChat()
+  const { appendMessage, isLoading } = useCopilotChat()
   const { state, setState } = useCoAgent<BriefAnalyzerState>({
     name: 'brief_analyzer',
     initialState: {
@@ -376,28 +376,9 @@ export default function BriefWorkspacePage({
   // Use local fields if modified, otherwise use computed fields
   const effectiveFields = localFields || canvasData.fields
 
-  // Prefer persisted Copilot chat history, fallback to co-agent state messages.
+  // Use agent state messages (LangGraph format) — same approach as /projects/new
+  // visibleMessages from useCopilotChat doesn't reliably include coAgent responses
   const messages: ChatMessage[] = useMemo(() => {
-    if (visibleMessages && visibleMessages.length > 0) {
-      return (visibleMessages as unknown as Array<Record<string, unknown>>)
-        .slice(-60)
-        .filter((msg) => {
-          const role = String(msg.role || '').toLowerCase()
-          return role.includes('user') || role.includes('assistant')
-        })
-        .map((msg, index) => {
-          const role = String(msg.role || '').toLowerCase().includes('user') ? 'user' : 'assistant'
-          const content = messageContentToText(msg.content)
-
-          return {
-            id: String(msg.id || `${role}-${index}`),
-            role,
-            content,
-            timestamp: String(msg.createdAt || ''),
-          }
-        })
-    }
-
     const stateMessages = hasCurrentProjectState ? state?.messages || [] : []
     return stateMessages
       .slice(-60)
@@ -405,10 +386,10 @@ export default function BriefWorkspacePage({
       .map((msg) => ({
         id: msg.id,
         role: (msg.type === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
-        content: msg.content || '',
+        content: typeof msg.content === 'string' ? msg.content : messageContentToText(msg.content),
         timestamp: '',
       }))
-  }, [visibleMessages, hasCurrentProjectState, state?.messages])
+  }, [hasCurrentProjectState, state?.messages])
 
   // Show a welcome message when returning to an existing project with no chat history
   const displayMessages: ChatMessage[] = useMemo(() => {

@@ -149,17 +149,28 @@ export async function PUT(
     const supabase = createServiceClient()
 
     // Extract brief fields from the request body
+    // Accept both DB column names and canonical names from the agent
+    // (agent uses client_name, budget_amount, etc.; DB uses client, budget_min, etc.)
+
+    // Helper: coerce a value to string[] for array columns
+    const toStringArray = (val: unknown): string[] | undefined => {
+      if (!val) return undefined
+      if (Array.isArray(val)) return val.map(String)
+      if (typeof val === 'string') return val.split(',').map((s: string) => s.trim()).filter(Boolean)
+      return undefined
+    }
+
     const briefUpdate: Partial<TFBrief> = {
-      // Business
-      client: body.client,
-      agency: body.agency,
-      brand: body.brand,
+      // Business (accept canonical: client_name, agency_name, brand_name, budget_amount, media_types, term_length)
+      client: body.client || body.client_name,
+      agency: body.agency || body.agency_name,
+      brand: body.brand || body.brand_name,
       project_title: body.project_title,
-      media: body.media,
-      term: body.term,
+      media: body.media || body.media_types,
+      term: body.term || body.term_length,
       territory: body.territory,
-      budget_raw: body.budget_raw,
-      budget_min: body.budget_min,
+      budget_raw: body.budget_raw || (body.budget_amount != null ? String(body.budget_amount) : undefined),
+      budget_min: body.budget_min ?? body.budget_amount,
       budget_max: body.budget_max,
       exclusivity: body.exclusivity,
       exclusivity_details: body.exclusivity_details,
@@ -170,15 +181,15 @@ export async function PUT(
       // Creative
       creative_direction: body.creative_direction,
       mood: body.mood || body.creative_direction,
-      keywords: body.keywords || body.mood_keywords,
-      genres: body.genres || body.genre_preferences,
-      mood_descriptors: body.mood_descriptors,
+      keywords: toStringArray(body.keywords || body.mood_keywords),
+      genres: toStringArray(body.genres || body.genre_preferences),
+      mood_descriptors: toStringArray(body.mood_descriptors),
       reference_tracks: body.reference_tracks,
       instruments: body.instruments,
       vocals_preference: body.vocals_preference,
       must_avoid: body.must_avoid,
       lyrics_requirements: body.lyrics_requirements,
-      // Technical
+      // Technical (accept canonical: video_lengths)
       lengths: body.lengths || body.video_lengths,
       cutdowns: body.cutdowns,
       stems_required: body.stems_required,
@@ -192,6 +203,7 @@ export async function PUT(
       target_audience: body.target_audience,
       brand_values: body.brand_values,
       // Timeline - sanitize dates to prevent invalid timestamp errors
+      // (accept canonical: deadline_date)
       submission_deadline: sanitizeDate(body.submission_deadline || body.deadline_date),
       first_presentation_date: sanitizeDate(body.first_presentation_date),
       client_presentation_date: sanitizeDate(body.client_presentation_date),

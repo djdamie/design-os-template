@@ -7,9 +7,12 @@ for the TF Project Builder.
 
 import os
 import json
+import logging
 import httpx
 from typing import TypedDict, Annotated, Any
 from operator import add
+
+logger = logging.getLogger(__name__)
 
 from langchain_groq import ChatGroq
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
@@ -752,10 +755,34 @@ The conversation so far is in the messages below. The user's latest message is l
 
 async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
     """Process user message — extract brief data or have a natural conversation"""
+    try:
+        return await _extract_node_impl(state, config)
+    except Exception as e:
+        logger.exception("extract_node failed: %s", e)
+        # Return safe state so the request doesn't 500 and user sees a message
+        return {
+            "messages": [
+                AIMessage(
+                    content="Something went wrong while processing your message. Please try again or paste the brief in smaller chunks."
+                )
+            ],
+            "extracted_brief": state.get("extracted_brief") or {},
+            "completeness": state.get("completeness", 0),
+            "project_type": state.get("project_type"),
+            "suggestion_chips": state.get("suggestion_chips", []),
+            "field_updates": [],
+            "current_project_id": resolve_project_id(state),
+            "processing_status": None,
+        }
+
+
+async def _extract_node_impl(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
+    """Inner implementation of extract_node."""
     llm = get_llm(with_tools=True)
 
-    # Get the last user message
-    messages = state.get("messages", [])
+    # Get the last user message; ensure messages is always a list
+    raw_messages = state.get("messages")
+    messages = raw_messages if isinstance(raw_messages, list) else []
     if not messages:
         return {
             "messages": [AIMessage(content="Hi! I'm your TF project assistant. Paste a client brief and I'll extract the key details, or just ask me anything about your project.")],
@@ -821,8 +848,11 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
         user_email=state.get("user_email") or "Unknown",
     )
 
-    # Send conversation history so the model has context; last message is the user's current message
+    # Send conversation history so the model has context; last message is the user's current message.
+    # If conversion yields nothing (e.g. unexpected format), send at least the current user message.
     conversation = _state_messages_to_langchain(messages)
+    if not conversation:
+        conversation = [HumanMessage(content=user_message)]
 
     response = await llm.ainvoke(
         [SystemMessage(content=system_prompt)] + conversation
@@ -1005,31 +1035,40 @@ MAX_HISTORY_MESSAGES = 20
 def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list[BaseMessage]:
     """Convert state messages (AG-UI or LangChain format) to LangChain messages for the LLM. Preserves order and caps length."""
     out: list[BaseMessage] = []
-    # Take the most recent messages to stay under context limits.
-    # Always normalize content to str (AG-UI can send list of parts); ChatGroq expects string content.
-    for msg in list(messages)[-max_messages:]:
-        if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
-            out.append(
-                type(msg)(content=_content_to_str(msg.content))
-            )
+    if not isinstance(messages, list):
+        return out
+    try:
+        chunk = list(messages)[-max_messages:]
+    except (TypeError, ValueError):
+        return out
+    for msg in chunk:
+        try:
+            if msg is None:
+                continue
+            if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
+                content = _content_to_str(getattr(msg, "content", None))
+                out.append(type(msg)(content=content))
+                continue
+            if isinstance(msg, dict):
+                content = _content_to_str(msg.get("content") or msg.get("text") or "")
+                role = (msg.get("type") or msg.get("role") or "").lower()
+                if role in ("human", "user"):
+                    out.append(HumanMessage(content=content))
+                elif role in ("ai", "assistant"):
+                    out.append(AIMessage(content=content))
+                elif role == "system":
+                    out.append(SystemMessage(content=content))
+                else:
+                    out.append(HumanMessage(content=content))
+                continue
+            if hasattr(msg, "content"):
+                content = _content_to_str(getattr(msg, "content", None))
+                out.append(
+                    AIMessage(content=content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=content)
+                )
+        except Exception as e:
+            logger.warning("Skip invalid message in history: %s", e)
             continue
-        if isinstance(msg, dict):
-            content = _content_to_str(msg.get("content", "") or "")
-            role = (msg.get("type") or msg.get("role") or "").lower()
-            if role in ("human", "user"):
-                out.append(HumanMessage(content=content))
-            elif role in ("ai", "assistant"):
-                out.append(AIMessage(content=content))
-            elif role == "system":
-                out.append(SystemMessage(content=content))
-            else:
-                out.append(HumanMessage(content=content))
-            continue
-        if hasattr(msg, "content"):
-            content = _content_to_str(msg.content)
-            out.append(
-                AIMessage(content=content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=content)
-            )
     return out
 
 

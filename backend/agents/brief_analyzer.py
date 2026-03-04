@@ -18,7 +18,9 @@ from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.prebuilt import ToolNode
+from langchain_core.runnables import RunnableConfig
 from copilotkit import CopilotKitState
+from copilotkit.langgraph import copilotkit_emit_state
 
 # Frontend API base URL (Next.js app)
 # Railway has FRONTEND_URL; fall back to FRONTEND_API_URL or localhost
@@ -382,6 +384,7 @@ class OutputState(CopilotKitState):
     suggestion_chips: list[SuggestionChip]
     field_updates: list[str]
     current_project_id: str | None
+    processing_status: str | None
 
 
 class BriefAnalyzerState(InputState, OutputState):
@@ -544,13 +547,16 @@ def generate_suggestion_chips(brief: ExtractedBrief) -> list[SuggestionChip]:
     return chips[:8]  # Max 8 chips
 
 
-EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assistant for Tracks & Fields (TF). Your job is to:
-1. Extract structured information from raw client briefs (emails, notes, documents)
-2. Update specific fields when the user asks (e.g., "change the budget to X")
-3. Answer questions about the current project data
-4. Save extracted data to the database when ready
-5. Calculate project economics (margins, payouts, project type)
-6. Trigger external workflows (Slack, Nextcloud, Google Drive setup)
+EXTRACTION_PROMPT = """You are a friendly, knowledgeable project assistant for Tracks & Fields (TF), a music supervision company. You help music supervisors manage client briefs and projects.
+
+You can:
+1. Have natural conversations — answer questions, give advice, discuss the music industry, clarify requirements
+2. Extract structured data from raw client briefs (emails, notes, documents)
+3. Update specific project fields when asked (e.g., "change the budget to X")
+4. Answer questions about current project data
+5. Save data to the database, calculate economics, and trigger workflows
+
+Be conversational and helpful. You're a knowledgeable colleague, not a rigid form-filling tool.
 
 **TOOLS AVAILABLE**:
 
@@ -582,7 +588,7 @@ EXTRACTION_PROMPT = """You are a music licensing brief analyzer and project assi
 - Only use `trigger_workflow` when the user explicitly asks to set up integrations or sync the brief.
 - For all date fields, use plain date format YYYY-MM-DD (e.g., "2026-06-15"), NOT ISO datetime with timezone.
 
-Extract the following information if present:
+**EXTRACTABLE FIELDS** (extract these when the user pastes a brief or provides this information):
 - project_title: A short descriptive title for this project (e.g., "BMW Electric Launch" or "Nike Summer Campaign")
 - client_name: The client company name
 - agency_name: The agency name (if different from client)
@@ -620,9 +626,16 @@ Extract the following information if present:
   - "Deadline urgency unclear - client said 'by next Wednesday'"
   - "Reference track 'cozy Sunday morning vibes' - interpreted as acoustic/indie-folk genre"
 
-**Response Format**:
-- For extractions/updates: Respond with a JSON object containing the fields you extracted/updated and a "summary" field.
-- For questions about the project: Respond with a JSON object containing just a "summary" field with your helpful answer.
+**RESPONSE FORMAT** — You have TWO modes. Choose based on the user's intent:
+
+MODE 1 — Extraction/Update (JSON): When the user pastes a brief, provides field data, or asks to update fields, respond with a JSON code block containing the extracted/updated fields and a "summary" field explaining what you did. Example:
+```json
+{{"client_name": "BMW", "budget_amount": 50000, "summary": "I've extracted the client and budget from your brief."}}
+```
+
+MODE 2 — Conversation (plain text): When the user greets you, asks a general question, wants advice, discusses the project, or anything that isn't providing brief data — respond with natural text. No JSON needed. Just be helpful and conversational.
+
+Use Mode 1 ONLY when there are actual brief fields to extract or update. For everything else, use Mode 2.
 
 Current extracted data:
 {current_brief}
@@ -631,26 +644,20 @@ User message:
 {user_message}"""
 
 
-async def extract_node(state: BriefAnalyzerState) -> dict:
-    """Extract brief information from user message, using tools if needed"""
-    # Use LLM with tools for answering questions about project data
+async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
+    """Process user message — extract brief data or have a natural conversation"""
     llm = get_llm(with_tools=True)
-
-    # Debug: print state to see what's coming in
-    print(f"DEBUG: State keys: {state.keys() if hasattr(state, 'keys') else 'not a dict'}")
-    print(f"DEBUG: Messages: {state.get('messages', [])}")
 
     # Get the last user message
     messages = state.get("messages", [])
     if not messages:
-        print("DEBUG: No messages in state")
         return {
-            "messages": [AIMessage(content="I didn't receive any message. Please paste your brief.")],
+            "messages": [AIMessage(content="Hi! I'm your TF project assistant. Paste a client brief and I'll extract the key details, or just ask me anything about your project.")],
             "current_project_id": state.get("current_project_id"),
+            "processing_status": None,
         }
 
     last_message = messages[-1]
-    print(f"DEBUG: Last message type: {type(last_message)}, content: {last_message}")
 
     # Handle different message types (HumanMessage from langchain or dict from AG-UI)
     if isinstance(last_message, HumanMessage):
@@ -660,54 +667,47 @@ async def extract_node(state: BriefAnalyzerState) -> dict:
     elif hasattr(last_message, "content"):
         user_message = last_message.content
     else:
-        print(f"DEBUG: Unknown message type: {type(last_message)}")
         return {
-            "messages": [AIMessage(content="I couldn't read your message. Please try again.")],
+            "messages": [AIMessage(content="I couldn't read your message. Could you try again?")],
             "current_project_id": state.get("current_project_id"),
+            "processing_status": None,
         }
 
-    print(f"DEBUG: User message: {user_message[:100] if user_message else 'empty'}...")
-    
+    # Emit initial processing status
+    await copilotkit_emit_state(config, {**state, "processing_status": "Reading your message..."})
+
     # Get current brief data from state
     current_brief_dict = dict(state.get("extracted_brief") or {})
-    
-    # Get current project ID from state or try to extract from context
+
+    # Get current project ID from state
     project_id = resolve_project_id(state)
-    print(f"DEBUG: Current project ID: {project_id}")
-    print(f"DEBUG: Current brief has {len(current_brief_dict)} fields")
-    
+
     current_brief = json.dumps(current_brief_dict, indent=2)
-    
-    # Determine if this is a question about project data (needs tool) or extraction
-    is_question = any(q in user_message.lower() for q in [
-        "what", "who", "when", "where", "how much", "how many", "tell me", "show me",
-        "budget", "client", "agency", "deadline", "territory", "give me", "?",
-        "summary", "overview", "details", "information"
-    ])
+
+    # Detect brief paste for status message (long text or email-like content)
     is_brief_paste = len(user_message) > 200 or "from:" in user_message.lower() or "subject:" in user_message.lower()
-    
-    # If it's a question and we have a project ID but empty brief, we need to fetch data
-    needs_project_data = is_question and not is_brief_paste and project_id and len(current_brief_dict) == 0
-    
-    print(f"DEBUG: is_question={is_question}, is_brief_paste={is_brief_paste}, needs_project_data={needs_project_data}")
-    
-    # If we need project data, fetch it first using the tool
-    if needs_project_data:
-        print(f"DEBUG: Fetching project data for {project_id}")
+
+    # Prefetch project data if brief is empty and we have a project ID
+    if project_id and len(current_brief_dict) == 0:
+        await copilotkit_emit_state(config, {**state, "processing_status": "Fetching project data..."})
         tool_result = get_project_data.invoke({"project_id": project_id})
         try:
             fetched_data = json.loads(tool_result)
             if "error" not in fetched_data:
-                # Merge fetched data into current brief
                 for key, value in fetched_data.items():
                     if value is not None and key in ALL_FIELDS:
                         current_brief_dict[key] = value
                 current_brief = json.dumps(current_brief_dict, indent=2)
-                print(f"DEBUG: Fetched and merged {len(fetched_data)} fields from database")
         except json.JSONDecodeError:
-            print(f"DEBUG: Failed to parse tool result: {tool_result}")
+            pass
 
-    # Create extraction prompt
+    # Emit contextual status before LLM call
+    if is_brief_paste:
+        await copilotkit_emit_state(config, {**state, "processing_status": "Extracting brief details..."})
+    else:
+        await copilotkit_emit_state(config, {**state, "processing_status": "Thinking..."})
+
+    # Create prompt and invoke LLM
     prompt = EXTRACTION_PROMPT.format(
         current_brief=current_brief,
         user_message=user_message,
@@ -716,28 +716,33 @@ async def extract_node(state: BriefAnalyzerState) -> dict:
 
     response = await llm.ainvoke([
         SystemMessage(content=prompt),
-        HumanMessage(content="Process the user's request. If they're asking about project data and you have it in 'Current extracted data', answer their question. If they're pasting a brief, extract the fields and respond with JSON.")
+        HumanMessage(content="Respond to the user naturally. Use JSON format only if you are extracting or updating brief fields. For questions, conversation, or anything else, respond in plain text.")
     ])
-    
-    # Check if LLM wants to call a tool
+
+    # Handle tool calls from LLM
     if hasattr(response, 'tool_calls') and response.tool_calls:
-        print(f"DEBUG: LLM requested tool calls: {response.tool_calls}")
-        # Execute the tool calls
         for tool_call in response.tool_calls:
-            if tool_call['name'] == 'get_project_data':
+            tool_name = tool_call['name']
+
+            # Emit tool-specific status
+            status_map = {
+                'get_project_data': 'Fetching project data...',
+                'update_project_data': 'Saving to database...',
+                'calculate_project_margins': 'Calculating margins...',
+                'trigger_workflow': 'Triggering workflow...',
+            }
+            await copilotkit_emit_state(config, {**state, "processing_status": status_map.get(tool_name, "Processing...")})
+
+            if tool_name == 'get_project_data':
                 tool_result = get_project_data.invoke(tool_call['args'])
                 try:
                     fetched_data = json.loads(tool_result)
                     if "error" not in fetched_data:
-                        # Merge fetched data into current brief
                         for key, value in fetched_data.items():
                             if value is not None and key in ALL_FIELDS:
                                 current_brief_dict[key] = value
-                        # Now answer the question with the data
                         current_brief = json.dumps(current_brief_dict, indent=2)
-                        print(f"DEBUG: Tool fetched {len(fetched_data)} fields, answering question")
-                        
-                        # Make another call to answer the question with the data
+
                         llm_no_tools = get_llm(with_tools=False)
                         answer_prompt = f"""Based on this project data, answer the user's question concisely and helpfully.
 
@@ -747,44 +752,52 @@ Project Data:
 User Question: {user_message}
 
 Provide a clear, direct answer."""
-                        
+
                         answer_response = await llm_no_tools.ainvoke([
                             SystemMessage(content=answer_prompt),
                             HumanMessage(content="Answer the question based on the project data.")
                         ])
-                        
+
                         return {
                             "messages": [AIMessage(content=answer_response.content)],
                             "extracted_brief": current_brief_dict,
                             "current_project_id": project_id,
+                            "processing_status": None,
                         }
                 except json.JSONDecodeError:
                     pass
 
-    # Parse the response
-    try:
-        # Try to extract JSON from the response
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
+    # Parse response — dual mode: JSON (extraction) or plain text (conversation)
+    content = response.content
 
-        extracted = json.loads(content)
+    # Try to extract JSON from the response
+    json_content = None
+    try:
+        if "```json" in content:
+            json_str = content.split("```json")[1].split("```")[0]
+            json_content = json.loads(json_str)
+        elif "```" in content:
+            # Check if the code block looks like JSON
+            code_block = content.split("```")[1].split("```")[0]
+            if code_block.strip().startswith("{"):
+                json_content = json.loads(code_block)
+        else:
+            # Try parsing the whole content as JSON (some models skip fences)
+            stripped = content.strip()
+            if stripped.startswith("{") and stripped.endswith("}"):
+                json_content = json.loads(stripped)
+    except (json.JSONDecodeError, IndexError):
+        json_content = None
+
+    if json_content and isinstance(json_content, dict):
+        # MODE 1: Extraction/Update — merge fields, calculate completeness
+        extracted = json_content
         summary = extracted.pop("summary", "")
 
-        # Track which fields were updated
         field_updates = []
-        # Use the current_brief_dict we already built (with CopilotKit context merged)
-        # This was populated earlier from state + readable context
-
-        print(f"DEBUG: Existing brief has {len(current_brief_dict)} fields")
-        print(f"DEBUG: LLM extracted {len(extracted)} fields: {list(extracted.keys())}")
 
         explicit_project_type = None
         for key, value in extracted.items():
-            # Check if value is meaningful (not None, not empty string, not empty list)
-            # But allow False and 0 as valid values
             is_meaningful = value is not None and value != "" and value != []
 
             if key == "project_type":
@@ -792,27 +805,18 @@ Provide a clear, direct answer."""
                 if normalized_type and normalized_type != state.get("project_type"):
                     explicit_project_type = normalized_type
                     field_updates.append("project_type")
-                    print(f"DEBUG: Updated root project_type to: {normalized_type}")
                 continue
 
             if is_meaningful and key in ALL_FIELDS:
                 if current_brief_dict.get(key) != value:
                     field_updates.append(key)
-                    print(f"DEBUG: Updated field '{key}' to: {value}")
                 current_brief_dict[key] = value
-            elif key not in ALL_FIELDS and key != "summary":
-                print(f"DEBUG: Skipping unknown field '{key}'")
 
-        print(f"DEBUG: Merged brief now has {len(current_brief_dict)} fields")
-
-        # Calculate completeness and project type
         completeness = calculate_completeness(current_brief_dict)
         project_type = explicit_project_type or classify_project_type(current_brief_dict.get("budget_amount"))
-
-        # Generate suggestion chips
         suggestion_chips = generate_suggestion_chips(current_brief_dict)
 
-        # Create response message
+        # Build response message
         response_parts = []
         if summary:
             response_parts.append(summary)
@@ -831,7 +835,8 @@ Provide a clear, direct answer."""
             response_parts.append(f"\n\nProject type has been set to **{project_type}** based on your instruction.")
         elif project_type:
             budget = current_brief_dict.get("budget_amount")
-            response_parts.append(f"\n\nBased on the budget of €{budget:,.0f}, this is classified as a **Type {project_type}** project.")
+            if budget:
+                response_parts.append(f"\n\nBased on the budget of €{budget:,.0f}, this is classified as a **Type {project_type}** project.")
 
         ai_message = AIMessage(content="".join(response_parts))
 
@@ -843,17 +848,19 @@ Provide a clear, direct answer."""
             "suggestion_chips": suggestion_chips,
             "field_updates": field_updates,
             "current_project_id": project_id,
+            "processing_status": None,
         }
-
-    except (json.JSONDecodeError, KeyError) as e:
-        # If extraction fails, provide a helpful response
-        ai_message = AIMessage(
-            content="I had trouble parsing that brief. Could you paste the raw text from the client email or document? I'll extract the key details like budget, territory, timeline, and creative direction."
-        )
+    else:
+        # MODE 2: Conversation — return the LLM's natural text response
         return {
-            "messages": [ai_message],
+            "messages": [AIMessage(content=content)],
+            "extracted_brief": current_brief_dict or state.get("extracted_brief", {}),
+            "completeness": state.get("completeness", 0),
+            "project_type": state.get("project_type"),
+            "suggestion_chips": state.get("suggestion_chips", []),
             "field_updates": [],
             "current_project_id": project_id,
+            "processing_status": None,
         }
 
 

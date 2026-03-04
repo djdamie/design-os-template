@@ -53,6 +53,7 @@ export interface BriefWorkspaceProps {
   messages: ChatMessage[]
   suggestionChips: SuggestionChip[]
   isProcessing?: boolean
+  processingStatus?: string | null
 
   // Canvas callbacks
   onTabChange?: (tabId: TabId) => void

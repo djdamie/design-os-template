@@ -12,6 +12,7 @@ export function BriefExtraction({
   messages,
   suggestionChips,
   isProcessing = false,
+  processingStatus,
   onSendMessage,
   onChipClick,
   onCopyMessage,
@@ -92,7 +93,7 @@ export function BriefExtraction({
                 <div className="rounded-2xl bg-zinc-100 dark:bg-zinc-800 px-4 py-3">
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-zinc-500 dark:text-zinc-400 font-['DM_Sans']">
-                      Analyzing brief...
+                      {processingStatus || 'Thinking...'}
                     </span>
                     <div className="flex gap-1">
                       <div className="h-1.5 w-1.5 rounded-full bg-sky-500 animate-bounce" style={{ animationDelay: '0ms' }} />

@@ -116,6 +116,8 @@ export interface BriefExtractionProps {
   extractedBrief?: ExtractedBrief
   /** Whether AI is currently processing */
   isProcessing?: boolean
+  /** Contextual processing status message from the agent */
+  processingStatus?: string | null
   /** Called when user sends a message */
   onSendMessage?: (content: string) => void
   /** Called when user clicks a suggestion chip */

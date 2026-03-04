@@ -23,6 +23,7 @@ export function BriefWorkspace({
   messages,
   suggestionChips,
   isProcessing = false,
+  processingStatus,
   // Canvas callbacks
   onTabChange,
   onFieldUpdate,
@@ -107,6 +108,7 @@ export function BriefWorkspace({
             messages={messages}
             suggestionChips={suggestionChips}
             isProcessing={isProcessing}
+            processingStatus={processingStatus}
             onSendMessage={onSendMessage}
             onChipClick={onChipClick}
             onCopyMessage={onCopyMessage}

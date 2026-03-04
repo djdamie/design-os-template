@@ -36,6 +36,7 @@ interface BriefAnalyzerState {
   suggestion_chips: SuggestionChip[]
   field_updates: string[]
   current_project_id: string | null
+  processing_status: string | null
 }
 
 const EMPTY_AGENT_STATE: BriefAnalyzerState = {
@@ -46,6 +47,7 @@ const EMPTY_AGENT_STATE: BriefAnalyzerState = {
   suggestion_chips: [],
   field_updates: [],
   current_project_id: null,
+  processing_status: null,
 }
 
 export default function NewProjectPage() {
@@ -420,6 +422,7 @@ export default function NewProjectPage() {
       messages={messages}
       suggestionChips={state?.suggestion_chips ?? []}
       isProcessing={isLoading}
+      processingStatus={state?.processing_status ?? null}
       // Canvas callbacks
       onTabChange={handleTabChange}
       onFieldUpdate={handleFieldUpdate}

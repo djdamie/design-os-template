@@ -131,6 +131,7 @@ interface BriefAnalyzerState {
   suggestion_chips: SuggestionChip[]
   field_updates: string[]
   current_project_id: string | null  // Project ID for fetching data from database
+  processing_status: string | null
 }
 
 function messageContentToText(content: unknown): string {
@@ -163,6 +164,7 @@ const EMPTY_AGENT_STATE: BriefAnalyzerState = {
   suggestion_chips: [],
   field_updates: [],
   current_project_id: null,
+  processing_status: null,
 }
 
 export default function BriefWorkspacePage({
@@ -751,6 +753,7 @@ export default function BriefWorkspacePage({
       messages={displayMessages}
       suggestionChips={displayChips}
       isProcessing={isLoading}
+      processingStatus={state?.processing_status ?? null}
       // Canvas callbacks
       onTabChange={handleTabChange}
       onFieldUpdate={handleFieldUpdate}

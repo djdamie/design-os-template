@@ -1037,6 +1037,20 @@ def _tool_call_id(tc: Any) -> str:
     return getattr(tc, "id", None) or getattr(tc, "tool_call_id", None) or ""
 
 
+def _normalize_tool_call(tc: Any, index: int) -> tuple[str, str, dict]:
+    """Get (name, tool_call_id, args) from a tool call dict or object. Never return empty id."""
+    name = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None) or ""
+    args = tc.get("args") if isinstance(tc, dict) else getattr(tc, "args", None)
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        args = dict(args) if hasattr(args, "items") else {}
+    tc_id = _tool_call_id(tc)
+    if not tc_id:
+        tc_id = f"call_{name}_{index}"
+    return (str(name), tc_id, args)
+
+
 def run_tool_node(state: BriefAnalyzerState) -> dict:
     """
     Execute tool calls from the last AIMessage and return ToolMessage objects.
@@ -1054,11 +1068,9 @@ def run_tool_node(state: BriefAnalyzerState) -> dict:
     result_messages: list[ToolMessage] = []
     current_brief_dict = dict(state.get("extracted_brief") or {})
 
-    for tool_call in tool_calls:
-        name = tool_call.get("name") if isinstance(tool_call, dict) else getattr(tool_call, "name", None)
-        args = tool_call.get("args") if isinstance(tool_call, dict) else getattr(tool_call, "args", {}) or {}
-        tc_id = _tool_call_id(tool_call)
-        if not name or not tc_id:
+    for i, tool_call in enumerate(tool_calls):
+        name, tc_id, args = _normalize_tool_call(tool_call, i)
+        if not name:
             continue
         tool_func = tool_map.get(name)
         if not tool_func:

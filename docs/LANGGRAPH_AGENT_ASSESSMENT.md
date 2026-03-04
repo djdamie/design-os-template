@@ -23,6 +23,12 @@ Assessment of `backend/agents/brief_analyzer.py` against LangGraph best practice
 **Tool execution and AG-UI compatibility (implemented):**
 
 - **Dedicated tool node with ToolMessage** — The AG-UI adapter expects tool results to be objects with `.tool_call_id`. We used to run tools inside the extract node and return only an AIMessage summary, so the adapter raised `'str' object has no attribute 'tool_call_id'`. Fix: tool execution is now in a separate graph node `run_tool_node` that returns `ToolMessage(content=result, tool_call_id=id)` for each tool call. Flow: extract → (if tool_calls) → tools → extract (summary pass) → END. Helpers: `_is_tool_message`, `_get_tool_calls_from_message`, `_tool_call_id`, `route_after_extract`, `_summary_after_tools`.
+- **Tool call normalization and fallback id** — `_normalize_tool_call(tc, index)` gets name, args, and tool_call_id from either dict or object; if `tool_call_id` is missing it uses `f"call_{name}_{index}"` so we never skip a tool call or send an empty id. Ensures the adapter always gets valid ToolMessage objects.
+
+**Backend main.py (implemented):**
+
+- **Pydantic warning suppression** — `warnings.filterwarnings("ignore", module="pydantic._internal._generate_schema")` to hide UnsupportedFieldAttributeWarning from ag_ui_langgraph/copilotkit deps.
+- **Exception handler** — `@app.exception_handler(Exception)` logs full traceback with `logger.exception()` and `traceback.print_exc()` before re-raising, so Railway logs show the real error when something fails.
 
 **Still open (from Section 11 and elsewhere):**
 

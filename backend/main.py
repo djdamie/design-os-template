@@ -5,13 +5,16 @@ FastAPI server with CopilotKit AG-UI integration for the brief analyzer agent.
 Supports PostgreSQL-backed conversation persistence via LangGraph checkpointer.
 """
 
+import logging
 import os
+import traceback
 import warnings
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
-# Suppress Pydantic warnings
+# Suppress Pydantic warnings from our deps (ag_ui_langgraph, copilotkit)
 warnings.filterwarnings("ignore", message="Valid config keys have changed in V2")
+warnings.filterwarnings("ignore", module="pydantic._internal._generate_schema")
 
 # Load environment variables
 load_dotenv()
@@ -69,6 +72,18 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+
+# Log full traceback on unhandled errors (ASGI often swallows it in TaskGroup)
+logger = logging.getLogger("tf_backend")
+
+
+@app.exception_handler(Exception)
+async def log_unhandled_exception(request, exc):
+    """Log full traceback so Railway/debug shows the real error."""
+    logger.exception("Unhandled exception: %s", exc)
+    traceback.print_exc()
+    raise exc
 
 # Add CORS middleware
 frontend_url = os.getenv("FRONTEND_URL", "")

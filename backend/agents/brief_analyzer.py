@@ -150,7 +150,7 @@ def get_project_data(project_id: str) -> str:
     """
     try:
         # Make sync request to the Next.js API
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
             response = client.get(f"{FRONTEND_API_URL}/api/projects/{project_id}")
             
             if response.status_code == 404:
@@ -262,7 +262,7 @@ def update_project_data(project_id: str, updates_json: str) -> str:
     """
     try:
         fields = json.loads(updates_json) if isinstance(updates_json, str) else updates_json
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
             response = client.put(
                 f"{FRONTEND_API_URL}/api/projects/{project_id}",
                 json=fields,
@@ -369,7 +369,7 @@ def trigger_workflow(project_id: str, action: str, user_email: str = "") -> str:
         if user_email:
             payload["user_email"] = user_email
 
-        with httpx.Client(timeout=30.0) as client:
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
             response = client.post(
                 f"{FRONTEND_API_URL}/api/projects/{project_id}",
                 json=payload,

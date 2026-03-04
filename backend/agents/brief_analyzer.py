@@ -464,11 +464,12 @@ class BriefAnalyzerState(InputState, OutputState):
 
 
 def get_llm(with_tools: bool = False):
-    """Initialize the LLM with Groq, optionally with tools bound"""
+    """Initialize the LLM with Groq, optionally with tools bound.
+    Temperature 0.3 allows more natural, conversational variation while keeping extraction consistent."""
     llm = ChatGroq(
         model=os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
         api_key=os.getenv("GROQ_API_KEY"),
-        temperature=0.1,
+        temperature=float(os.getenv("LLM_TEMPERATURE", "0.3")),
     )
     if with_tools:
         return llm.bind_tools(agent_tools)
@@ -727,8 +728,7 @@ Use Mode 1 ONLY when there are actual brief fields to extract or update. For eve
 Current extracted data:
 {current_brief}
 
-User message:
-{user_message}"""
+The conversation so far is in the messages below. The user's latest message is last. Reply to it naturally. Use plain text for conversation; use a JSON code block only when extracting or updating brief fields from a pasted brief or an explicit update request."""
 
 
 async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
@@ -794,18 +794,19 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
     else:
         await copilotkit_emit_state(config, {**state, "processing_status": "Thinking..."})
 
-    # Create prompt and invoke LLM
-    prompt = EXTRACTION_PROMPT.format(
+    # Build system prompt (no user message embedded — conversation history is sent as messages)
+    system_prompt = EXTRACTION_PROMPT.format(
         current_brief=current_brief,
-        user_message=user_message,
         project_id=project_id or "Not saved yet",
         user_email=state.get("user_email") or "Unknown",
     )
 
-    response = await llm.ainvoke([
-        SystemMessage(content=prompt),
-        HumanMessage(content="Respond to the user naturally. Use JSON format only if you are extracting or updating brief fields. For questions, conversation, or anything else, respond in plain text.")
-    ])
+    # Send conversation history so the model has context; last message is the user's current message
+    conversation = _state_messages_to_langchain(messages)
+
+    response = await llm.ainvoke(
+        [SystemMessage(content=system_prompt)] + conversation
+    )
 
     # Handle tool calls from LLM
     if hasattr(response, 'tool_calls') and response.tool_calls:
@@ -975,6 +976,39 @@ Respond naturally — tell the user what was done and any relevant details."""
             "current_project_id": project_id,
             "processing_status": None,
         }
+
+
+# Max conversation turns to send to the LLM (user+assistant pairs). Keeps context manageable and encourages conversational continuity.
+MAX_HISTORY_MESSAGES = 20
+
+
+def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list[BaseMessage]:
+    """Convert state messages (AG-UI or LangChain format) to LangChain messages for the LLM. Preserves order and caps length."""
+    out: list[BaseMessage] = []
+    # Take the most recent messages to stay under context limits
+    for msg in list(messages)[-max_messages:]:
+        if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
+            out.append(msg)
+            continue
+        if isinstance(msg, dict):
+            content = msg.get("content", "") or ""
+            role = (msg.get("type") or msg.get("role") or "").lower()
+            if role in ("human", "user"):
+                out.append(HumanMessage(content=content))
+            elif role in ("ai", "assistant"):
+                out.append(AIMessage(content=content))
+            elif role == "system":
+                out.append(SystemMessage(content=content))
+            else:
+                # Default: treat as user message (e.g. content-only payloads)
+                out.append(HumanMessage(content=content))
+            continue
+        if hasattr(msg, "content"):
+            # Generic message-like object
+            out.append(
+                AIMessage(content=msg.content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=msg.content)
+            )
+    return out
 
 
 def should_continue(state: BriefAnalyzerState) -> str:

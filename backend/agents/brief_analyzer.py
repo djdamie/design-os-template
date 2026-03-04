@@ -1030,77 +1030,6 @@ def _get_tool_calls_from_message(msg: Any) -> list:
     return []
 
 
-def _tool_call_id(tc: Any) -> str:
-    """Get tool_call_id from a tool call dict or object."""
-    if isinstance(tc, dict):
-        return tc.get("id") or tc.get("tool_call_id") or ""
-    return getattr(tc, "id", None) or getattr(tc, "tool_call_id", None) or ""
-
-
-def _normalize_tool_call(tc: Any, index: int) -> tuple[str, str, dict]:
-    """Get (name, tool_call_id, args) from a tool call dict or object. Never return empty id."""
-    name = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None) or ""
-    args = tc.get("args") if isinstance(tc, dict) else getattr(tc, "args", None)
-    if args is None:
-        args = {}
-    if not isinstance(args, dict):
-        args = dict(args) if hasattr(args, "items") else {}
-    tc_id = _tool_call_id(tc)
-    if not tc_id:
-        tc_id = f"call_{name}_{index}"
-    return (str(name), tc_id, args)
-
-
-def run_tool_node(state: BriefAnalyzerState) -> dict:
-    """
-    Execute tool calls from the last AIMessage and return ToolMessage objects.
-    AG-UI adapter expects tool results to have .tool_call_id; we provide it here.
-    """
-    messages = state.get("messages") or []
-    if not messages:
-        return {"messages": []}
-    last = messages[-1]
-    tool_calls = _get_tool_calls_from_message(last)
-    if not tool_calls:
-        return {"messages": []}
-
-    tool_map = {t.name: t for t in agent_tools}
-    result_messages: list[ToolMessage] = []
-    current_brief_dict = dict(state.get("extracted_brief") or {})
-
-    for i, tool_call in enumerate(tool_calls):
-        name, tc_id, args = _normalize_tool_call(tool_call, i)
-        if not name:
-            continue
-        tool_func = tool_map.get(name)
-        if not tool_func:
-            result_messages.append(ToolMessage(content=json.dumps({"error": f"Unknown tool: {name}"}), tool_call_id=tc_id))
-            continue
-        if name == "trigger_workflow" and state.get("user_email"):
-            args = {**args, "user_email": state["user_email"]}
-        try:
-            tool_result = tool_func.invoke(args)
-            if name == "get_project_data":
-                try:
-                    data = json.loads(tool_result)
-                    if "error" not in data:
-                        for k, v in data.items():
-                            if v is not None and k in ALL_FIELDS:
-                                current_brief_dict[k] = v
-                except json.JSONDecodeError:
-                    pass
-            result_messages.append(ToolMessage(content=tool_result, tool_call_id=tc_id))
-        except Exception as e:
-            result_messages.append(
-                ToolMessage(content=json.dumps({"error": str(e)}), tool_call_id=tc_id)
-            )
-
-    out = {"messages": result_messages}
-    if current_brief_dict:
-        out["extracted_brief"] = current_brief_dict
-    return out
-
-
 async def _summary_after_tools(state: BriefAnalyzerState, config: RunnableConfig) -> dict:
     """Run after tool node: merge tool results and generate a natural language summary."""
     await copilotkit_emit_state(config, {**state, "processing_status": "Summarizing..."})
@@ -1112,6 +1041,19 @@ async def _summary_after_tools(state: BriefAnalyzerState, config: RunnableConfig
         if isinstance(m, HumanMessage) or (isinstance(m, dict) and (m.get("type") or m.get("role")) in ("human", "user")):
             user_message = _content_to_str(m.get("content", "") if isinstance(m, dict) else getattr(m, "content", ""))
             break
+    # Merge tool results (e.g. get_project_data) into brief before summarizing
+    for m in messages:
+        if _is_tool_message(m):
+            raw = m.get("content", getattr(m, "content", "")) if isinstance(m, dict) else getattr(m, "content", "")
+            try:
+                data = json.loads(_content_to_str(raw))
+                if isinstance(data, dict) and "error" not in data:
+                    for k, v in data.items():
+                        if v is not None and k in ALL_FIELDS:
+                            current_brief_dict[k] = v
+            except (json.JSONDecodeError, TypeError):
+                pass
+
     current_brief = json.dumps(current_brief_dict, indent=2)
     tool_results_text = ""
     for m in messages:
@@ -1180,7 +1122,7 @@ def create_brief_analyzer_graph(checkpointer=None):
 
     # Add nodes: extract (LLM + optional tool_calls), tools (executes tools and returns ToolMessage with tool_call_id)
     workflow.add_node("extract", extract_node)
-    workflow.add_node("tools", run_tool_node)
+    workflow.add_node("tools", ToolNode(agent_tools))
 
     # Edges: extract -> tools if tool_calls else END; tools -> extract (for summary pass)
     workflow.set_entry_point("extract")

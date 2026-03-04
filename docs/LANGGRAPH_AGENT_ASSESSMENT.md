@@ -20,10 +20,11 @@ Assessment of `backend/agents/brief_analyzer.py` against LangGraph best practice
 - **Defensive message conversion** — `_state_messages_to_langchain()` now: ensures `messages` is a list; supports `msg.get("text")` as well as `"content"`; skips `None`; wraps each message conversion in try/except and logs a warning for invalid entries. If conversion yields no messages, we send at least the current user message as one HumanMessage so the LLM always has input.
 - **Top-level error handling in extract_node** — The node body is wrapped in try/except. On any exception we call `logger.exception()` and return a safe state with an AI message so the request does not 500.
 
-**Tool execution and AG-UI compatibility (implemented):**
+**Tool execution and AG-UI compatibility (implemented → fixed again):**
 
-- **Dedicated tool node with ToolMessage** — The AG-UI adapter expects tool results to be objects with `.tool_call_id`. We used to run tools inside the extract node and return only an AIMessage summary, so the adapter raised `'str' object has no attribute 'tool_call_id'`. Fix: tool execution is now in a separate graph node `run_tool_node` that returns `ToolMessage(content=result, tool_call_id=id)` for each tool call. Flow: extract → (if tool_calls) → tools → extract (summary pass) → END. Helpers: `_is_tool_message`, `_get_tool_calls_from_message`, `_tool_call_id`, `route_after_extract`, `_summary_after_tools`.
-- **Tool call normalization and fallback id** — `_normalize_tool_call(tc, index)` gets name, args, and tool_call_id from either dict or object; if `tool_call_id` is missing it uses `f"call_{name}_{index}"` so we never skip a tool call or send an empty id. Ensures the adapter always gets valid ToolMessage objects.
+- **Previous attempt (custom `run_tool_node`)** — Added a dedicated graph node that returned `ToolMessage` objects with `.tool_call_id`. This still crashed because calling `tool_func.invoke(args)` inside a custom node causes LangGraph's streaming runtime to emit `OnToolEnd` events where `event["data"]["output"]` is the raw string result, not a ToolMessage. The AG-UI adapter then tries `.tool_call_id` on that string and crashes.
+- **Current fix: prebuilt `ToolNode`** — Replaced custom `run_tool_node` with `ToolNode(agent_tools)` from `langgraph.prebuilt`. The prebuilt ToolNode handles tool execution in a way the AG-UI adapter understands (proper `OnToolEnd` event format). Removed dead helpers: `_tool_call_id`, `_normalize_tool_call`, `run_tool_node`. Moved brief merging from `get_project_data` results into `_summary_after_tools`.
+- **Graph flow unchanged:** extract → (if tool_calls) → tools → extract (summary pass) → END.
 
 **Backend main.py (implemented):**
 

@@ -318,10 +318,14 @@ export async function PUT(
     await logActivity(supabase, id, 'brief_updated', 'Brief updated from canvas', body.user_id, briefUpdate)
 
     return NextResponse.json(briefData)
-  } catch (error) {
-    console.error('Error updating project:', error)
+  } catch (error: unknown) {
+    const errMsg = error instanceof Error ? error.message : String(error)
+    const errDetail = typeof error === 'object' && error !== null && 'code' in error
+      ? { code: (error as Record<string, unknown>).code, details: (error as Record<string, unknown>).details, hint: (error as Record<string, unknown>).hint }
+      : {}
+    console.error('Error updating project:', errMsg, errDetail)
     return NextResponse.json(
-      { error: 'Failed to update project' },
+      { error: 'Failed to update project', message: errMsg, ...errDetail },
       { status: 500 }
     )
   }

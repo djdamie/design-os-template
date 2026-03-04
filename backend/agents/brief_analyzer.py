@@ -89,6 +89,25 @@ ALL_FIELDS = CRITICAL_FIELDS + IMPORTANT_FIELDS + HELPFUL_FIELDS + [
 ]
 
 
+def _content_to_str(content: Any) -> str:
+    """Normalize message content to a string. AG-UI/OpenAI can send content as a list of parts (e.g. [{\"type\": \"text\", \"text\": \"...\"}])."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and "text" in part:
+                parts.append(str(part["text"]))
+            else:
+                parts.append(str(part))
+        return "\n".join(parts) if parts else ""
+    return str(content)
+
+
 def resolve_project_id(state: dict[str, Any]) -> str | None:
     """Resolve project UUID from explicit state first, then Copilot thread metadata."""
     explicit = state.get("current_project_id")
@@ -746,13 +765,14 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
 
     last_message = messages[-1]
 
-    # Handle different message types (HumanMessage from langchain or dict from AG-UI)
+    # Handle different message types (HumanMessage from langchain or dict from AG-UI).
+    # Content can be str or list of parts (e.g. [{"type": "text", "text": "..."}]); normalize to str.
     if isinstance(last_message, HumanMessage):
-        user_message = last_message.content
+        user_message = _content_to_str(last_message.content)
     elif isinstance(last_message, dict):
-        user_message = last_message.get("content", "")
+        user_message = _content_to_str(last_message.get("content", ""))
     elif hasattr(last_message, "content"):
-        user_message = last_message.content
+        user_message = _content_to_str(last_message.content)
     else:
         return {
             "messages": [AIMessage(content="I couldn't read your message. Could you try again?")],
@@ -985,13 +1005,16 @@ MAX_HISTORY_MESSAGES = 20
 def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list[BaseMessage]:
     """Convert state messages (AG-UI or LangChain format) to LangChain messages for the LLM. Preserves order and caps length."""
     out: list[BaseMessage] = []
-    # Take the most recent messages to stay under context limits
+    # Take the most recent messages to stay under context limits.
+    # Always normalize content to str (AG-UI can send list of parts); ChatGroq expects string content.
     for msg in list(messages)[-max_messages:]:
         if isinstance(msg, (HumanMessage, AIMessage, SystemMessage)):
-            out.append(msg)
+            out.append(
+                type(msg)(content=_content_to_str(msg.content))
+            )
             continue
         if isinstance(msg, dict):
-            content = msg.get("content", "") or ""
+            content = _content_to_str(msg.get("content", "") or "")
             role = (msg.get("type") or msg.get("role") or "").lower()
             if role in ("human", "user"):
                 out.append(HumanMessage(content=content))
@@ -1000,13 +1023,12 @@ def _state_messages_to_langchain(messages: list, max_messages: int = MAX_HISTORY
             elif role == "system":
                 out.append(SystemMessage(content=content))
             else:
-                # Default: treat as user message (e.g. content-only payloads)
                 out.append(HumanMessage(content=content))
             continue
         if hasattr(msg, "content"):
-            # Generic message-like object
+            content = _content_to_str(msg.content)
             out.append(
-                AIMessage(content=msg.content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=msg.content)
+                AIMessage(content=content) if getattr(msg, "type", None) == "ai" else HumanMessage(content=content)
             )
     return out
 

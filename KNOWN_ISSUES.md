@@ -30,10 +30,9 @@
 **Root Cause:** `AsyncPostgresSaver.from_conn_string()` created a single `AsyncConnection` at startup. Supabase closes idle connections after ~60s-5min, and there was no reconnection logic.
 **Fix Applied:** Replaced with `AsyncConnectionPool` from `psycopg_pool` with health checks (`check_connection`), `max_idle=300s`, and `max_lifetime=3600s`. Pool automatically detects and replaces dead connections.
 
-### 5. Agent Reverted to Non-Conversational State
-**Problem:** Conversational improvements (conversation history, temperature 0.3, message format handling) were reverted in commit `1a67859` because they caused 500 errors due to AG-UI/CopilotKit message format incompatibility.
-**Current State:** Agent works but processes each message independently (no conversation history), temperature 0.1.
-**Solution (Deferred):** Carefully re-add conversation history without ToolNode routing. Keep tool handling inline in `extract_node`.
+### 5. Agent Non-Conversational + JSON Truncation (FIXED)
+**Problem:** Agent had no conversation history (each message processed independently), and large brief extractions were truncated mid-JSON (no `max_tokens` set), causing raw JSON to appear in chat instead of updating the canvas.
+**Fix Applied:** `max_tokens=16384`, `temperature=0.3`, conversation history injected as text into system prompt (safe approach — avoids AG-UI message format issues), `_content_to_str()` helper for AG-UI content handling.
 
 ---
 

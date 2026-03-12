@@ -463,12 +463,28 @@ class BriefAnalyzerState(InputState, OutputState):
     current_project_id: str | None  # Track the project being worked on
 
 
+def _content_to_str(content) -> str:
+    """Convert message content to string, handling AG-UI list format."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict):
+                parts.append(item.get("text", ""))
+            else:
+                parts.append(str(item))
+        return " ".join(parts)
+    return str(content) if content else ""
+
+
 def get_llm(with_tools: bool = False):
     """Initialize the LLM with Groq, optionally with tools bound"""
     llm = ChatGroq(
         model=os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
         api_key=os.getenv("GROQ_API_KEY"),
-        temperature=0.1,
+        temperature=0.3,
+        max_tokens=8192,
     )
     if with_tools:
         return llm.bind_tools(agent_tools)
@@ -726,7 +742,7 @@ Use Mode 1 ONLY when there are actual brief fields to extract or update. For eve
 
 Current extracted data:
 {current_brief}
-
+{recent_conversation}
 User message:
 {user_message}"""
 
@@ -794,12 +810,42 @@ async def extract_node(state: BriefAnalyzerState, config: RunnableConfig) -> dic
     else:
         await copilotkit_emit_state(config, {**state, "processing_status": "Thinking..."})
 
+    # Build recent conversation context (safe text approach — no message format conversion)
+    recent_conversation = ""
+    if len(messages) > 1:
+        context_lines = []
+        for msg in messages[-11:-1]:  # Last 10 messages before current
+            role = None
+            content = ""
+            if isinstance(msg, HumanMessage):
+                role, content = "User", _content_to_str(msg.content)
+            elif isinstance(msg, AIMessage):
+                role, content = "Assistant", _content_to_str(msg.content)
+            elif isinstance(msg, dict):
+                r = msg.get("role", msg.get("type", ""))
+                role = "User" if r in ("human", "user") else "Assistant" if r in ("ai", "assistant") else None
+                content = _content_to_str(msg.get("content", ""))
+            elif hasattr(msg, "type") and hasattr(msg, "content"):
+                r = msg.type
+                role = "User" if r in ("human", "user") else "Assistant" if r in ("ai", "assistant") else None
+                content = _content_to_str(msg.content)
+
+            if role and content:
+                # Truncate long messages (like pasted briefs) in history
+                if len(content) > 400:
+                    content = content[:400] + "..."
+                context_lines.append(f"{role}: {content}")
+
+        if context_lines:
+            recent_conversation = "\n\nRecent conversation:\n" + "\n".join(context_lines)
+
     # Create prompt and invoke LLM
     prompt = EXTRACTION_PROMPT.format(
         current_brief=current_brief,
         user_message=user_message,
         project_id=project_id or "Not saved yet",
         user_email=state.get("user_email") or "Unknown",
+        recent_conversation=recent_conversation,
     )
 
     response = await llm.ainvoke([

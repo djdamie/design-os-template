@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/client'
+import { createServiceClient, createAuthClient } from '@/lib/supabase/client'
 import {
   N8N_ENDPOINTS,
   callN8NWebhook,
@@ -341,6 +341,11 @@ export async function POST(
     const body = await request.json()
     const supabase = createServiceClient()
 
+    // Extract authenticated user's email from session cookies
+    const authClient = createAuthClient(request)
+    const { data: { user: authUser } } = await authClient.auth.getUser()
+    const authenticatedEmail = authUser?.email
+
     const { data: projectData, error: projectError } = await supabase
       .from('tf_cases')
       .select('id, case_number, catchy_case_id, project_title, slack_channel, nextcloud_folder, tf_briefs(*)')
@@ -373,7 +378,7 @@ export async function POST(
       case 'setup_integrations': {
         // New lean workflow: Sets up Slack, Nextcloud, Drive after app created case
         // n8n fetches all data from DB - we just send IDs
-        const userEmail = body.user_email || body.email || 'unknown@tracksandfields.com'
+        const userEmail = authenticatedEmail || body.user_email || body.email || 'unknown@tracksandfields.com'
 
         const result = await triggerProjectSetup(id, userEmail)
 
@@ -429,7 +434,7 @@ export async function POST(
       case 'sync_brief': {
         // New lean workflow: Syncs brief to Nextcloud and notifies Slack
         const changeSummary = body.change_summary || 'Brief updated'
-        const changedBy = body.changed_by || body.user_email || 'unknown'
+        const changedBy = body.changed_by || authenticatedEmail || body.user_email || 'unknown'
 
         const result = await triggerBriefSync(id, changeSummary, changedBy)
 

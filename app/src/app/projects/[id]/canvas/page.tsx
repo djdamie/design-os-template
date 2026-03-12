@@ -398,7 +398,7 @@ export default function ProjectCanvasPage({
     } catch (error) {
       console.error('Failed to setup integrations:', error)
     }
-  }, [id])
+  }, [id, tfUser])
 
   // Handle sync brief to Nextcloud (lean workflow)
   const handleSyncBrief = useCallback(async () => {

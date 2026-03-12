@@ -484,7 +484,7 @@ def get_llm(with_tools: bool = False):
         model=os.getenv("MODEL_NAME", "openai/gpt-oss-20b"),
         api_key=os.getenv("GROQ_API_KEY"),
         temperature=0.3,
-        max_tokens=8192,
+        max_tokens=16384,
     )
     if with_tools:
         return llm.bind_tools(agent_tools)
